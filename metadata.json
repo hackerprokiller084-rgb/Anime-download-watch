@@ -1,0 +1,6 @@
+{
+  "name": "Axion Anime",
+  "description": "Anime streaming browser with built-in ad protection and a dedicated media download manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

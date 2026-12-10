@@ -1,0 +1,641 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.browser.AxionWebChromeClient
+import com.example.browser.AxionWebViewClient
+import com.example.browser.DetectedMediaItem
+import com.example.browser.WebViewConfigurator
+import com.example.network.NetworkState
+import com.example.security.AdBlockFilterList
+import com.example.security.AdBlockerEngine
+import com.example.security.ShieldStats
+import com.example.security.UrlAndMediaValidator
+import com.example.ui.BrowserUiState
+import com.example.ui.components.AxionSurfaceCard
+import com.example.ui.components.ConfirmMediaDownloadDialog
+import com.example.ui.components.FormatBadge
+import com.example.ui.theme.LocalAxionColors
+
+@Composable
+fun AnimeBrowserScreen(
+    isVisible: Boolean,
+    browserState: BrowserUiState,
+    networkState: NetworkState,
+    adBlockerEnabled: Boolean,
+    shieldStats: ShieldStats,
+    adBlockerEngine: AdBlockerEngine,
+    onPageStarted: (String, Boolean, Boolean) -> Unit,
+    onPageFinished: (String, Boolean, Boolean) -> Unit,
+    onProgressChanged: (Int) -> Unit,
+    onTitleChanged: (String) -> Unit,
+    onBrowserError: (String) -> Unit,
+    onClearError: () -> Unit,
+    onMediaDetected: (DetectedMediaItem, Boolean) -> Unit,
+    onOpenDownloadPrompt: (DetectedMediaItem) -> Unit,
+    onDismissDownloadPrompt: () -> Unit,
+    onStartDownload: (DetectedMediaItem, String, String) -> Unit,
+    onBlockedNotice: (String) -> Unit,
+    onBackToHome: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val axionColors = LocalAxionColors.current
+
+    val latestAdBlockEnabled by rememberUpdatedState(adBlockerEnabled)
+    val latestPageTitle by rememberUpdatedState(browserState.pageTitle)
+
+    var fullscreenView by remember { mutableStateOf<View?>(null) }
+    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var showShieldDialog by remember { mutableStateOf(false) }
+    var showDetectedMediaDialog by remember { mutableStateOf(false) }
+
+    // Single lifecycle-managed WebView instance preserved across tab switches, properly destroyed on exit
+    val webView = remember {
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(android.graphics.Color.parseColor("#090A12"))
+            WebViewConfigurator.configureSecureWebView(this)
+
+            webViewClient = AxionWebViewClient(
+                adBlocker = adBlockerEngine,
+                isAdBlockEnabled = { latestAdBlockEnabled },
+                currentPageTitleProvider = { latestPageTitle },
+                userAgentProvider = { settings.userAgentString },
+                onPageStartedCallback = onPageStarted,
+                onPageFinishedCallback = onPageFinished,
+                onErrorCallback = onBrowserError,
+                onNavigationBlockedCallback = onBlockedNotice,
+                onMediaLinkDetected = { item ->
+                    post { onMediaDetected(item, false) }
+                }
+            )
+
+            webChromeClient = AxionWebChromeClient(
+                adBlocker = adBlockerEngine,
+                isAdBlockEnabled = { latestAdBlockEnabled },
+                onProgressChangedCallback = onProgressChanged,
+                onTitleChangedCallback = onTitleChanged,
+                onPopupBlockedCallback = {
+                    onBlockedNotice(context.getString(R.string.browser_blocked_popup))
+                },
+                onEnterFullscreen = { view, callback ->
+                    fullscreenView = view
+                    fullscreenCallback = callback
+                },
+                onExitFullscreen = {
+                    fullscreenCallback?.onCustomViewHidden()
+                    fullscreenCallback = null
+                    fullscreenView = null
+                }
+            )
+
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                val meta = UrlAndMediaValidator.parseMediaMetadata(
+                    url = url,
+                    pageTitle = latestPageTitle,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype
+                )
+                val item = DetectedMediaItem(
+                    url = url,
+                    animeTitle = meta.animeTitle,
+                    episodeName = meta.episodeName,
+                    format = meta.format,
+                    mimeType = meta.mimeType,
+                    contentDisposition = contentDisposition,
+                    refererUrl = this.url,
+                    userAgent = userAgent,
+                    estimatedSizeBytes = contentLength
+                )
+                onMediaDetected(item, true)
+            }
+
+            loadUrl(AdBlockFilterList.PRIMARY_HOME_URL)
+        }
+    }
+
+    // Properly bind WebView pause/resume and clean destruction to Activity lifecycle
+    DisposableEffect(lifecycleOwner, webView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> webView.onResume()
+                Lifecycle.Event.ON_PAUSE -> webView.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            fullscreenCallback?.onCustomViewHidden()
+            webView.stopLoading()
+            webView.webChromeClient = null
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+
+    // Back gesture handling when Browser tab is visible
+    BackHandler(enabled = isVisible) {
+        when {
+            fullscreenView != null -> {
+                fullscreenCallback?.onCustomViewHidden()
+                fullscreenCallback = null
+                fullscreenView = null
+            }
+            webView.canGoBack() -> {
+                onClearError()
+                webView.goBack()
+            }
+            else -> onBackToHome()
+        }
+    }
+
+    val hostLabel = remember(browserState.currentUrl) {
+        runCatching { Uri.parse(browserState.currentUrl).host }.getOrNull()
+            ?: AdBlockFilterList.PRIMARY_DOMAIN
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Compact Browser Navigation & Shield Bar
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (webView.canGoBack()) {
+                                onClearError()
+                                webView.goBack()
+                            }
+                        },
+                        enabled = browserState.canGoBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.browser_back)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (webView.canGoForward()) {
+                                onClearError()
+                                webView.goForward()
+                            }
+                        },
+                        enabled = browserState.canGoForward,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_forward_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = stringResource(R.string.browser_forward)
+                        )
+                    }
+
+                    // Address / HTTPS + Shield Pill
+                    Surface(
+                        onClick = { showShieldDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, axionColors.cardBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .testTag("browser_shield_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = "HTTPS Secured",
+                                tint = axionColors.success,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = hostLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = "Ad Shield Status",
+                                tint = if (adBlockerEnabled) axionColors.accentViolet else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            if (adBlockerEnabled && shieldStats.totalBlocked > 0) {
+                                Text(
+                                    text = "${shieldStats.totalBlocked}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = axionColors.accentCyan
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (browserState.isLoading) {
+                                webView.stopLoading()
+                            } else {
+                                onClearError()
+                                webView.reload()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_reload_button")
+                    ) {
+                        Icon(
+                            imageVector = if (browserState.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                            contentDescription = if (browserState.isLoading) {
+                                stringResource(R.string.browser_stop)
+                            } else {
+                                stringResource(R.string.browser_reload)
+                            }
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            onClearError()
+                            webView.loadUrl(AdBlockFilterList.PRIMARY_HOME_URL)
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_home_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Home,
+                            contentDescription = stringResource(R.string.browser_home)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showDetectedMediaDialog = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_detected_media_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (browserState.detectedMedia.isNotEmpty()) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ) {
+                                        Text("${browserState.detectedMedia.size}")
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = stringResource(R.string.browser_detected_media),
+                                tint = if (browserState.detectedMedia.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = browserState.isLoading && browserState.loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { browserState.loadProgress / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = MaterialTheme.colorScheme.secondary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Main WebView Container + Error / Fullscreen Overlay
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            AndroidView(
+                factory = { webView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("anime_webview")
+            )
+
+            // Offline or Load Error Recovery Overlay
+            val showErrorOverlay = !networkState.isConnected || browserState.errorMessage != null
+            if (showErrorOverlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AxionSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.browser_offline_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = browserState.errorMessage
+                                    ?: stringResource(R.string.browser_offline_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Button(
+                                    onClick = {
+                                        onClearError()
+                                        webView.reload()
+                                    },
+                                    modifier = Modifier.testTag("browser_retry_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.browser_retry))
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onClearError()
+                                        webView.loadUrl(AdBlockFilterList.PRIMARY_HOME_URL)
+                                    }
+                                ) {
+                                    Text("HelloAnime Home")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fullscreen HTML5 Video Container
+            fullscreenView?.let { customVideoView ->
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            (customVideoView.parent as? ViewGroup)?.removeView(customVideoView)
+                            addView(
+                                customVideoView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
+    // Shield Summary Dialog
+    if (showShieldDialog) {
+        AlertDialog(
+            onDismissRequest = { showShieldDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = axionColors.accentViolet
+                )
+            },
+            title = { Text("Axion Ad & Popup Shield") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (adBlockerEnabled) {
+                            "Protection is ON for $hostLabel. HelloAnime navigation and legitimate video playback remain allowed."
+                        } else {
+                            "Ad protection is currently OFF. Enable it in Settings for popup and tracker blocking."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    HorizontalDivider()
+                    Text(
+                        text = "Blocked Ad Requests: ${shieldStats.blockedAds}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = "Blocked Popup Windows: ${shieldStats.blockedPopups}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = "Blocked Redirects / External Launches: ${shieldStats.blockedRedirects}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showShieldDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Detected Media Links Sheet/Dialog
+    if (showDetectedMediaDialog) {
+        AlertDialog(
+            onDismissRequest = { showDetectedMediaDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+            },
+            title = { Text("Detected Media Links") },
+            text = {
+                if (browserState.detectedMedia.isEmpty()) {
+                    Text(
+                        text = "No direct downloadable video links detected on this page yet. Open an episode download link or play a direct MP4 stream to capture it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(260.dp)
+                    ) {
+                        items(browserState.detectedMedia, key = { it.url }) { media ->
+                            AxionSurfaceCard(
+                                onClick = {
+                                    showDetectedMediaDialog = false
+                                    onOpenDownloadPrompt(media)
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = media.animeTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = media.episodeName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FormatBadge(format = media.format)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download media",
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDetectedMediaDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Confirm Download Dialog triggered by WebView DownloadListener or Detected Media tap
+    browserState.pendingDownloadPrompt?.let { pending ->
+        ConfirmMediaDownloadDialog(
+            initialUrl = pending.url,
+            initialAnimeTitle = pending.animeTitle,
+            initialEpisodeName = pending.episodeName,
+            format = pending.format,
+            editableUrl = false,
+            onDismiss = onDismissDownloadPrompt,
+            onConfirm = { _, title, episode ->
+                onDismissDownloadPrompt()
+                onStartDownload(pending, title, episode)
+            }
+        )
+    }
+}

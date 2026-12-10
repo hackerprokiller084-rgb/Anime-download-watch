@@ -1,0 +1,92 @@
+<resources>
+    <string name="app_name">Axion Anime</string>
+    <string name="brand_wordmark">AXION ANIME</string>
+    <string name="brand_tagline">Secure Anime Streamer &amp; Media Downloader</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="home_open_website">Open HelloAnime</string>
+    <string name="home_download_manager">Download Manager</string>
+    <string name="home_recent_downloads">Recent Downloads</string>
+    <string name="home_view_all">View All</string>
+    <string name="home_no_recent_title">No Completed Downloads Yet</string>
+    <string name="home_no_recent_subtitle">Browse HelloAnime and tap any authorized video download link to save episodes directly to your device.</string>
+    <string name="home_active_downloads_label">Active Queue</string>
+    <string name="home_ad_shield_label">Ad Shield</string>
+    <string name="home_storage_target">/Download/AXION_ANIME</string>
+
+    <!-- Network status -->
+    <string name="network_online_wifi">Connected · Wi-Fi</string>
+    <string name="network_online_cellular">Connected · Mobile Data</string>
+    <string name="network_online_other">Connected</string>
+    <string name="network_offline">Offline · Check Connection</string>
+
+    <!-- Browser -->
+    <string name="browser_back">Navigate Back</string>
+    <string name="browser_forward">Navigate Forward</string>
+    <string name="browser_reload">Reload Page</string>
+    <string name="browser_stop">Stop Loading</string>
+    <string name="browser_home">Go to HelloAnime Home</string>
+    <string name="browser_shield_active">Ad Shield Active</string>
+    <string name="browser_shield_paused">Ad Shield Off</string>
+    <string name="browser_offline_title">Connection Interrupted</string>
+    <string name="browser_offline_subtitle">Unable to reach the page. Verify your internet connection and retry.</string>
+    <string name="browser_retry">Retry</string>
+    <string name="browser_detected_media">Media Detected</string>
+    <string name="browser_blocked_popup">Blocked unwanted popup window</string>
+    <string name="browser_blocked_redirect">Blocked suspicious ad redirect</string>
+    <string name="browser_blocked_external">Blocked automatic external browser launch</string>
+
+    <!-- Downloads -->
+    <string name="downloads_title">Download Manager</string>
+    <string name="downloads_add_url">Add URL</string>
+    <string name="downloads_empty_title">Download Queue is Clear</string>
+    <string name="downloads_empty_subtitle">Start an episode download from the Anime Browser or add a direct HTTPS media link.</string>
+    <string name="downloads_pause">Pause</string>
+    <string name="downloads_resume">Resume</string>
+    <string name="downloads_cancel">Cancel</string>
+    <string name="downloads_retry">Retry</string>
+    <string name="downloads_play">Play</string>
+    <string name="downloads_duplicate_notice">This media link is already in your download list.</string>
+    <string name="downloads_invalid_url">Only secure HTTPS direct media URLs are supported.</string>
+
+    <!-- History -->
+    <string name="history_title">Download History</string>
+    <string name="history_search_hint">Search anime or episode…</string>
+    <string name="history_empty_title">No Download History</string>
+    <string name="history_empty_subtitle">Completed videos saved in Download/AXION_ANIME will appear here for instant playback.</string>
+    <string name="history_delete_entry">Remove from history</string>
+    <string name="history_no_player_found">No compatible video player app found on this device.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_ad_blocker">Ad &amp; Popup Blocker</string>
+    <string name="settings_ad_blocker_desc">Blocks intrusive popups, ad trackers, and malicious redirects while keeping HelloAnime intact.</string>
+    <string name="settings_notifications">Download Notifications</string>
+    <string name="settings_notifications_desc">Show progress alerts and Download Complete notifications.</string>
+    <string name="settings_dark_theme">Dark Theme</string>
+    <string name="settings_dark_theme_desc">Use the high-contrast midnight purple &amp; blue studio palette.</string>
+    <string name="settings_storage_title">Download Folder</string>
+    <string name="settings_storage_path">/storage/emulated/0/Download/AXION_ANIME/</string>
+    <string name="settings_storage_note">Saved via Android Scoped Storage (MediaStore) so episodes appear automatically in Gallery and video players without broad storage permissions.</string>
+    <string name="settings_clear_history">Clear Download History</string>
+    <string name="settings_clear_history_desc">Removes completed entries from the app log. Saved video files remain on your device.</string>
+    <string name="settings_clear_history_confirm_title">Clear Download History?</string>
+    <string name="settings_clear_history_confirm_body">This clears completed download records from Axion Anime. Your downloaded MP4 files in Download/AXION_ANIME will not be deleted.</string>
+    <string name="settings_app_version">App Version</string>
+    <string name="settings_privacy_title">Privacy &amp; Security</string>
+    <string name="settings_privacy_desc">Learn how Axion Anime secures WebView browsing and downloads.</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_progress_name">Active Downloads</string>
+    <string name="notif_channel_complete_name">Completed Downloads</string>
+    <string name="notif_download_complete_title">Download Complete</string>
+    <string name="notif_download_failed_title">Download Failed</string>
+    <string name="notif_downloading_title">Downloading Episode</string>
+</resources>
