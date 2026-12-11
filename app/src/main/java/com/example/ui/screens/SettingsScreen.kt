@@ -19,14 +19,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +52,14 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.preferences.UserSettings
+import com.example.player.VideoQualityMode
+import com.example.player.VideoQualityOption
 import com.example.security.ShieldStats
 import com.example.ui.components.AxionSurfaceCard
 import com.example.ui.theme.LocalAxionColors
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     isVisible: Boolean,
@@ -61,6 +70,8 @@ fun SettingsScreen(
     onToggleAdBlocker: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onSelectVideoQualityMode: (VideoQualityMode) -> Unit,
+    onSelectPreferredQuality: (VideoQualityOption) -> Unit,
     onClearHistory: () -> Unit,
     onNotifyUser: (String) -> Unit,
     onBackToHome: () -> Unit,
@@ -145,6 +156,87 @@ fun SettingsScreen(
                             onCheckedChange = onToggleDarkTheme,
                             testTag = "settings_dark_theme_switch"
                         )
+                    }
+                }
+            }
+
+            // Video Quality Mode & Resolution Lock Card
+            item {
+                AxionSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (settings.videoQualityMode == VideoQualityMode.MANUAL_LOCKED) {
+                                    Icons.Rounded.Lock
+                                } else {
+                                    Icons.Rounded.HighQuality
+                                },
+                                contentDescription = null,
+                                tint = axionColors.accentViolet
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_video_quality_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_video_quality_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilterChip(
+                                selected = settings.videoQualityMode == VideoQualityMode.AUTO,
+                                onClick = { onSelectVideoQualityMode(VideoQualityMode.AUTO) },
+                                label = { Text(stringResource(R.string.settings_video_quality_auto)) },
+                                modifier = Modifier.testTag("settings_quality_mode_auto")
+                            )
+                            FilterChip(
+                                selected = settings.videoQualityMode == VideoQualityMode.MANUAL_LOCKED,
+                                onClick = { onSelectVideoQualityMode(VideoQualityMode.MANUAL_LOCKED) },
+                                label = { Text(stringResource(R.string.settings_video_quality_manual)) },
+                                modifier = Modifier.testTag("settings_quality_mode_manual")
+                            )
+                        }
+
+                        if (settings.videoQualityMode == VideoQualityMode.MANUAL_LOCKED) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(
+                                text = "${stringResource(R.string.settings_locked_resolution_label)}: ${settings.effectiveQualityOption.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VideoQualityOption.manualResolutions.forEach { quality ->
+                                    FilterChip(
+                                        selected = settings.effectiveQualityOption == quality,
+                                        onClick = { onSelectPreferredQuality(quality) },
+                                        label = { Text(quality.label) },
+                                        modifier = Modifier.testTag(
+                                            "settings_quality_res_${quality.name.lowercase(Locale.US)}"
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

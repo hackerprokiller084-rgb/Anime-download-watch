@@ -146,6 +146,22 @@ object UrlAndMediaValidator {
     }
 
     /**
+     * Passively detects HTTPS HLS (.m3u8) or DASH (.mpd) adaptive stream manifests for Media3 playback.
+     * Excludes private hosts and DRM license endpoints.
+     */
+    fun isProbableAdaptiveStreamUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase(Locale.US) != "https") return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        if (isPrivateOrLocalHost(host)) return false
+
+        val path = uri.path?.lowercase(Locale.US).orEmpty()
+        if (path.contains("license") || path.contains("widevine") || path.contains("drm")) return false
+        return path.endsWith(".m3u8") || path.endsWith(".mpd")
+    }
+
+    /**
      * Parses a human-friendly Anime Title, Episode Name, format, and safe filename
      * from the page title, URL path, and optional Content-Disposition header.
      */

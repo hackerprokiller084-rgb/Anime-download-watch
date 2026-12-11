@@ -11,6 +11,11 @@ import com.example.download.DownloadRequestSpec
 import com.example.download.EnqueueResult
 import com.example.download.LiveTransferMetrics
 import com.example.network.NetworkState
+import com.example.player.DetectedStreamItem
+import com.example.player.Media3PlaybackSession
+import com.example.player.VideoQualityMode
+import com.example.player.VideoQualityOption
+import com.example.player.WebPlayerInspectionResult
 import com.example.security.AdBlockFilterList
 import com.example.security.ShieldStats
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +43,8 @@ data class BrowserUiState(
     val canGoForward: Boolean = false,
     val errorMessage: String? = null,
     val detectedMedia: List<DetectedMediaItem> = emptyList(),
+    val detectedStreams: List<DetectedStreamItem> = emptyList(),
+    val playerInspection: WebPlayerInspectionResult = WebPlayerInspectionResult(),
     val pendingDownloadPrompt: DetectedMediaItem? = null
 )
 
@@ -85,6 +92,9 @@ class AxionViewModel(
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _activeMedia3Session = MutableStateFlow<Media3PlaybackSession?>(null)
+    val activeMedia3Session: StateFlow<Media3PlaybackSession?> = _activeMedia3Session.asStateFlow()
 
     val adBlockerEngine get() = container.adBlockerEngine
     val storageManager get() = container.storageManager
@@ -176,6 +186,32 @@ class AxionViewModel(
         _browserState.update { it.copy(pendingDownloadPrompt = null) }
     }
 
+    fun onStreamDetected(stream: DetectedStreamItem) {
+        _browserState.update { state ->
+            val exists = state.detectedStreams.any { it.url == stream.url }
+            val updated = if (exists) state.detectedStreams else (listOf(stream) + state.detectedStreams).take(8)
+            state.copy(detectedStreams = updated)
+        }
+    }
+
+    fun onPlayerInspected(result: WebPlayerInspectionResult) {
+        _browserState.update { it.copy(playerInspection = result) }
+    }
+
+    fun openInMedia3Player(stream: DetectedStreamItem) {
+        _activeMedia3Session.value = Media3PlaybackSession(
+            streamUrl = stream.url,
+            title = stream.title,
+            protocol = stream.protocol,
+            refererUrl = stream.refererUrl,
+            userAgent = stream.userAgent
+        )
+    }
+
+    fun closeMedia3Player() {
+        _activeMedia3Session.value = null
+    }
+
     // Download actions
     fun startDownload(
         url: String,
@@ -245,6 +281,18 @@ class AxionViewModel(
     fun setDarkThemeEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.preferencesRepository.setDarkThemeEnabled(enabled)
+        }
+    }
+
+    fun setVideoQualityMode(mode: VideoQualityMode) {
+        viewModelScope.launch {
+            container.preferencesRepository.setVideoQualityMode(mode)
+        }
+    }
+
+    fun setPreferredVideoQuality(option: VideoQualityOption) {
+        viewModelScope.launch {
+            container.preferencesRepository.setPreferredVideoQuality(option)
         }
     }
 

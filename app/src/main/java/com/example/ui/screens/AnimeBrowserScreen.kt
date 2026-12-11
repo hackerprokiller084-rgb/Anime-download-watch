@@ -27,11 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
@@ -48,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,8 +74,12 @@ import com.example.R
 import com.example.browser.AxionWebChromeClient
 import com.example.browser.AxionWebViewClient
 import com.example.browser.DetectedMediaItem
+import com.example.browser.WebPlayerQualityController
 import com.example.browser.WebViewConfigurator
 import com.example.network.NetworkState
+import com.example.player.DetectedStreamItem
+import com.example.player.VideoQualityOption
+import com.example.player.WebPlayerInspectionResult
 import com.example.security.AdBlockFilterList
 import com.example.security.AdBlockerEngine
 import com.example.security.ShieldStats
@@ -81,6 +89,7 @@ import com.example.ui.components.AxionSurfaceCard
 import com.example.ui.components.ConfirmMediaDownloadDialog
 import com.example.ui.components.FormatBadge
 import com.example.ui.theme.LocalAxionColors
+import java.util.Locale
 
 @Composable
 fun AnimeBrowserScreen(
@@ -90,6 +99,8 @@ fun AnimeBrowserScreen(
     adBlockerEnabled: Boolean,
     shieldStats: ShieldStats,
     adBlockerEngine: AdBlockerEngine,
+    selectedVideoQuality: VideoQualityOption,
+    onSelectVideoQuality: (VideoQualityOption) -> Unit,
     onPageStarted: (String, Boolean, Boolean) -> Unit,
     onPageFinished: (String, Boolean, Boolean) -> Unit,
     onProgressChanged: (Int) -> Unit,
@@ -97,6 +108,9 @@ fun AnimeBrowserScreen(
     onBrowserError: (String) -> Unit,
     onClearError: () -> Unit,
     onMediaDetected: (DetectedMediaItem, Boolean) -> Unit,
+    onStreamDetected: (DetectedStreamItem) -> Unit,
+    onPlayerInspected: (WebPlayerInspectionResult) -> Unit,
+    onOpenInMedia3Player: (DetectedStreamItem) -> Unit,
     onOpenDownloadPrompt: (DetectedMediaItem) -> Unit,
     onDismissDownloadPrompt: () -> Unit,
     onStartDownload: (DetectedMediaItem, String, String) -> Unit,
@@ -110,11 +124,13 @@ fun AnimeBrowserScreen(
 
     val latestAdBlockEnabled by rememberUpdatedState(adBlockerEnabled)
     val latestPageTitle by rememberUpdatedState(browserState.pageTitle)
+    val latestSelectedQuality by rememberUpdatedState(selectedVideoQuality)
 
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var showShieldDialog by remember { mutableStateOf(false) }
     var showDetectedMediaDialog by remember { mutableStateOf(false) }
+    var showQualityControlDialog by remember { mutableStateOf(false) }
 
     // Single lifecycle-managed WebView instance preserved across tab switches, properly destroyed on exit
     val webView = remember {
@@ -132,11 +148,33 @@ fun AnimeBrowserScreen(
                 currentPageTitleProvider = { latestPageTitle },
                 userAgentProvider = { settings.userAgentString },
                 onPageStartedCallback = onPageStarted,
-                onPageFinishedCallback = onPageFinished,
+                onPageFinishedCallback = { url, back, forward ->
+                    onPageFinished(url, back, forward)
+                    // Inspect player safely without modifying playback
+                    evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                        val inspection = WebPlayerQualityController.parseInspectionJson(raw)
+                        onPlayerInspected(inspection)
+                        if (inspection.playerType.supportsQualityLock &&
+                            !inspection.isDrmProtected &&
+                            latestSelectedQuality != VideoQualityOption.AUTO
+                        ) {
+                            evaluateJavascript(
+                                WebPlayerQualityController.buildApplyQualityScript(latestSelectedQuality)
+                            ) { _ ->
+                                evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
+                                    onPlayerInspected(WebPlayerQualityController.parseInspectionJson(updated))
+                                }
+                            }
+                        }
+                    }
+                },
                 onErrorCallback = onBrowserError,
                 onNavigationBlockedCallback = onBlockedNotice,
                 onMediaLinkDetected = { item ->
                     post { onMediaDetected(item, false) }
+                },
+                onStreamDetected = { stream ->
+                    post { onStreamDetected(stream) }
                 }
             )
 
@@ -201,6 +239,23 @@ fun AnimeBrowserScreen(
             webView.webChromeClient = null
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
+        }
+    }
+
+    // Re-apply quality preference when changed in Settings/Dialog without reloading the video
+    LaunchedEffect(selectedVideoQuality, webView) {
+        webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+            val inspection = WebPlayerQualityController.parseInspectionJson(raw)
+            onPlayerInspected(inspection)
+            if (inspection.playerType.supportsQualityLock && !inspection.isDrmProtected) {
+                webView.evaluateJavascript(
+                    WebPlayerQualityController.buildApplyQualityScript(selectedVideoQuality)
+                ) { _ ->
+                    webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
+                        onPlayerInspected(WebPlayerQualityController.parseInspectionJson(updated))
+                    }
+                }
+            }
         }
     }
 
@@ -357,6 +412,32 @@ fun AnimeBrowserScreen(
                         Icon(
                             imageVector = Icons.Rounded.Home,
                             contentDescription = stringResource(R.string.browser_home)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                                onPlayerInspected(WebPlayerQualityController.parseInspectionJson(raw))
+                            }
+                            showQualityControlDialog = true
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("browser_quality_button")
+                    ) {
+                        Icon(
+                            imageVector = if (selectedVideoQuality != VideoQualityOption.AUTO) {
+                                Icons.Rounded.Lock
+                            } else {
+                                Icons.Rounded.HighQuality
+                            },
+                            contentDescription = stringResource(R.string.browser_video_quality),
+                            tint = if (selectedVideoQuality != VideoQualityOption.AUTO) {
+                                axionColors.accentViolet
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
 
@@ -617,6 +698,160 @@ fun AnimeBrowserScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showDetectedMediaDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Video Quality & Player Control Dialog
+    if (showQualityControlDialog) {
+        val inspection = browserState.playerInspection
+        val canControlInWebView = inspection.playerType.supportsQualityLock &&
+            !inspection.isDrmProtected &&
+            inspection.availableQualities.isNotEmpty()
+
+        AlertDialog(
+            onDismissRequest = { showQualityControlDialog = false },
+            icon = {
+                Icon(
+                    imageVector = if (selectedVideoQuality != VideoQualityOption.AUTO) {
+                        Icons.Rounded.Lock
+                    } else {
+                        Icons.Rounded.HighQuality
+                    },
+                    contentDescription = null,
+                    tint = axionColors.accentViolet
+                )
+            },
+            title = { Text("Video Quality Control") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Detected Player: ${inspection.playerType.displayName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = inspection.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (canControlInWebView) {
+                        HorizontalDivider()
+                        val options = listOf(VideoQualityOption.AUTO) + inspection.availableQualities
+                        options.forEach { option ->
+                            val isSelected = selectedVideoQuality == option
+                            Surface(
+                                onClick = {
+                                    onSelectVideoQuality(option)
+                                    webView.evaluateJavascript(
+                                        WebPlayerQualityController.buildApplyQualityScript(option)
+                                    ) { rawApply ->
+                                        val (applied, reason) = WebPlayerQualityController.parseApplyResult(rawApply)
+                                        if (applied) {
+                                            val label = if (option == VideoQualityOption.AUTO) "Auto" else "${option.label} (Locked)"
+                                            onBlockedNotice("Video quality set to $label")
+                                        } else if (!reason.isNullOrBlank()) {
+                                            onBlockedNotice(reason)
+                                        }
+                                        webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                                            onPlayerInspected(WebPlayerQualityController.parseInspectionJson(raw))
+                                        }
+                                    }
+                                    showQualityControlDialog = false
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("browser_quality_option_${option.name.lowercase(Locale.US)}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (option == VideoQualityOption.AUTO) "Auto" else "${option.label} (Locked)",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (!inspection.isDrmProtected) {
+                        Text(
+                            text = stringResource(R.string.player_quality_unsupported_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+
+                    // Offer native Media3 ExoPlayer with strict TrackSelectionOverride when HLS/DASH/MP4 stream is detected
+                    if (browserState.detectedStreams.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "Detected Streams (Media3 Quality Lock):",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        browserState.detectedStreams.take(3).forEach { stream ->
+                            AxionSurfaceCard(
+                                onClick = {
+                                    showQualityControlDialog = false
+                                    onOpenInMedia3Player(stream)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_media3_stream_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayCircle,
+                                        contentDescription = null,
+                                        tint = axionColors.accentCyan
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.player_open_media3),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        Text(
+                                            text = "${stream.protocol.label} · ${stream.title}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityControlDialog = false }) {
                     Text("Close")
                 }
             }

@@ -8,6 +8,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.player.DetectedStreamItem
+import com.example.player.StreamProtocol
 import com.example.security.AdBlockerEngine
 import com.example.security.NavigationDecision
 import com.example.security.UrlAndMediaValidator
@@ -26,7 +28,8 @@ class AxionWebViewClient(
     private val onPageFinishedCallback: (url: String, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onErrorCallback: (errorMessage: String) -> Unit,
     private val onNavigationBlockedCallback: (reason: String) -> Unit,
-    private val onMediaLinkDetected: (DetectedMediaItem) -> Unit
+    private val onMediaLinkDetected: (DetectedMediaItem) -> Unit,
+    private val onStreamDetected: (DetectedStreamItem) -> Unit = {}
 ) : WebViewClient() {
 
     private var currentMainUrl: String? = null
@@ -100,6 +103,22 @@ class AxionWebViewClient(
             )
         }
 
+        // Passively detect legitimate HLS (.m3u8) / DASH (.mpd) streams for Media3 quality-locked playback
+        if (!req.isForMainFrame &&
+            !adBlocker.isBlockedDomain(req.url?.host) &&
+            UrlAndMediaValidator.isProbableAdaptiveStreamUrl(url)
+        ) {
+            onStreamDetected(
+                DetectedStreamItem(
+                    url = url,
+                    title = currentPageTitleProvider()?.takeIf { it.isNotBlank() } ?: "Anime Stream",
+                    protocol = StreamProtocol.detectFromUrl(url),
+                    refererUrl = currentMainUrl,
+                    userAgent = userAgentProvider()
+                )
+            )
+        }
+
         // Passively detect legitimate direct downloadable video files (MP4/MKV/WEBM/M4V)
         if (!req.isForMainFrame &&
             !adBlocker.isBlockedDomain(req.url?.host) &&
@@ -116,6 +135,15 @@ class AxionWebViewClient(
                     episodeName = meta.episodeName,
                     format = meta.format,
                     mimeType = meta.mimeType,
+                    refererUrl = currentMainUrl,
+                    userAgent = userAgentProvider()
+                )
+            )
+            onStreamDetected(
+                DetectedStreamItem(
+                    url = url,
+                    title = "${meta.animeTitle} · ${meta.episodeName}",
+                    protocol = StreamProtocol.PROGRESSIVE,
                     refererUrl = currentMainUrl,
                     userAgent = userAgentProvider()
                 )

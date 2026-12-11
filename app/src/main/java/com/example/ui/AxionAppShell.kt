@@ -54,6 +54,7 @@ import com.example.R
 import com.example.data.local.DownloadEntity
 import com.example.data.local.DownloadStatus
 import com.example.ui.screens.AnimeBrowserScreen
+import com.example.ui.screens.AxionVideoPlayerOverlay
 import com.example.ui.screens.DownloadHistoryScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
@@ -91,6 +92,7 @@ fun AxionAppShell(
     val liveMetrics by viewModel.liveMetrics.collectAsStateWithLifecycle()
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val activeMedia3Session by viewModel.activeMedia3Session.collectAsStateWithLifecycle()
 
     // Defer WebView instantiation until user actually opens the Browser tab (saves RAM on cold start!)
     var hasOpenedBrowser by remember { mutableStateOf(false) }
@@ -208,6 +210,8 @@ fun AxionAppShell(
                             adBlockerEnabled = settings.adBlockerEnabled,
                             shieldStats = shieldStats,
                             adBlockerEngine = viewModel.adBlockerEngine,
+                            selectedVideoQuality = settings.effectiveQualityOption,
+                            onSelectVideoQuality = viewModel::setPreferredVideoQuality,
                             onPageStarted = viewModel::onPageStarted,
                             onPageFinished = viewModel::onPageFinished,
                             onProgressChanged = viewModel::onProgressChanged,
@@ -215,6 +219,9 @@ fun AxionAppShell(
                             onBrowserError = viewModel::onBrowserError,
                             onClearError = viewModel::clearBrowserError,
                             onMediaDetected = viewModel::onMediaDetected,
+                            onStreamDetected = viewModel::onStreamDetected,
+                            onPlayerInspected = viewModel::onPlayerInspected,
+                            onOpenInMedia3Player = viewModel::openInMedia3Player,
                             onOpenDownloadPrompt = viewModel::openDownloadPrompt,
                             onDismissDownloadPrompt = viewModel::dismissDownloadPrompt,
                             onStartDownload = { media, title, episode ->
@@ -307,6 +314,8 @@ fun AxionAppShell(
                                 onToggleAdBlocker = viewModel::setAdBlockerEnabled,
                                 onToggleNotifications = viewModel::setDownloadNotificationsEnabled,
                                 onToggleDarkTheme = viewModel::setDarkThemeEnabled,
+                                onSelectVideoQualityMode = viewModel::setVideoQualityMode,
+                                onSelectPreferredQuality = viewModel::setPreferredVideoQuality,
                                 onClearHistory = viewModel::clearDownloadHistory,
                                 onNotifyUser = viewModel::showMessage,
                                 onBackToHome = { viewModel.selectTab(AxionTab.HOME) },
@@ -318,6 +327,19 @@ fun AxionAppShell(
                     }
                 }
             }
+        }
+
+        // Fullscreen Jetpack Media3 ExoPlayer overlay when playing HLS/DASH/MP4 with strict quality lock
+        activeMedia3Session?.let { session ->
+            AxionVideoPlayerOverlay(
+                session = session,
+                selectedQuality = settings.effectiveQualityOption,
+                onSelectQuality = viewModel::setPreferredVideoQuality,
+                onClose = viewModel::closeMedia3Player,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(10f)
+            )
         }
     }
 }

@@ -89,4 +89,16 @@
     <string name="notif_download_complete_title">Download Complete</string>
     <string name="notif_download_failed_title">Download Failed</string>
     <string name="notif_downloading_title">Downloading Episode</string>
+
+    <!-- Video Quality Control -->
+    <string name="settings_video_quality_title">Video Quality Mode</string>
+    <string name="settings_video_quality_desc">Lock a fixed resolution to prevent automatic downgrades on slow connections. The player buffers instead of dropping quality.</string>
+    <string name="settings_video_quality_auto">Auto (Default)</string>
+    <string name="settings_video_quality_manual">Manual / Locked</string>
+    <string name="settings_locked_resolution_label">Locked Resolution</string>
+    <string name="browser_video_quality">Video Quality</string>
+    <string name="player_buffering_locked">Buffering at %1$s · Quality locked</string>
+    <string name="player_buffering_auto">Buffering stream…</string>
+    <string name="player_open_media3">Open in Axion Media3 Player</string>
+    <string name="player_quality_unsupported_notice">This embedded player does not expose quality controls to WebView. Axion will not fake quality locking or interfere with playback.</string>
 </resources>
