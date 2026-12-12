@@ -58,6 +58,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -225,9 +227,10 @@ fun AnimeBrowserScreen(
     }
 
     val axionClientHolder = remember { AtomicReference<AxionWebViewClient?>(null) }
+    var webViewSessionKey by remember { mutableIntStateOf(0) }
 
-    // Single lifecycle-managed WebView instance preserved across tab switches, properly destroyed on exit
-    val webView = remember {
+    // Single lifecycle-managed WebView instance preserved across tab switches, recreated cleanly if renderer terminates
+    val webView = remember(webViewSessionKey) {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -285,6 +288,12 @@ fun AnimeBrowserScreen(
                 },
                 onStreamDetected = { stream ->
                     mainHandler.post { onStreamDetected(stream) }
+                },
+                onRenderProcessGoneCallback = {
+                    mainHandler.post {
+                        onBlockedNotice("Browser renderer recovered automatically.")
+                        webViewSessionKey += 1
+                    }
                 }
             )
             axionClientHolder.set(client)
@@ -331,7 +340,9 @@ fun AnimeBrowserScreen(
                 onMediaDetected(item, true)
             }
 
-            loadUrl(AdBlockFilterList.PRIMARY_HOME_URL)
+            val initialUrl = browserState.currentUrl.takeIf { it.startsWith("https://") }
+                ?: AdBlockFilterList.PRIMARY_HOME_URL
+            loadUrl(initialUrl)
         }
     }
 
@@ -614,12 +625,14 @@ fun AnimeBrowserScreen(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            AndroidView(
-                factory = { webView },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("anime_webview")
-            )
+            key(webViewSessionKey) {
+                AndroidView(
+                    factory = { webView },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("anime_webview")
+                )
+            }
 
             // Offline or Load Error Recovery Overlay
             val showErrorOverlay = !networkState.isConnected || browserState.errorMessage != null

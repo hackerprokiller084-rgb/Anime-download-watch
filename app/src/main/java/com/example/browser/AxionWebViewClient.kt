@@ -2,6 +2,7 @@ package com.example.browser
 
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -29,7 +30,8 @@ class AxionWebViewClient(
     private val onErrorCallback: (errorMessage: String) -> Unit,
     private val onNavigationBlockedCallback: (reason: String) -> Unit,
     private val onMediaLinkDetected: (DetectedMediaItem) -> Unit,
-    private val onStreamDetected: (DetectedStreamItem) -> Unit = {}
+    private val onStreamDetected: (DetectedStreamItem) -> Unit = {},
+    private val onRenderProcessGoneCallback: () -> Unit = {}
 ) : WebViewClient() {
 
     @Volatile
@@ -263,5 +265,14 @@ class AxionWebViewClient(
         // Never bypass SSL certificate verification
         handler?.cancel()
         onErrorCallback("Blocked insecure SSL/TLS certificate.")
+    }
+
+    override fun onRenderProcessGone(
+        view: WebView?,
+        detail: RenderProcessGoneDetail?
+    ): Boolean {
+        // Handle WebView renderer crash/OOM gracefully instead of killing the host Activity
+        onRenderProcessGoneCallback()
+        return true
     }
 }

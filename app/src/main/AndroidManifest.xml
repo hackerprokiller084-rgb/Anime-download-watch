@@ -53,6 +53,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Opt out of Chromium WebView metrics & Crashpad telemetry uploads -->
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+
         <service
             android:name=".download.DownloadForegroundService"
             android:exported="false"
