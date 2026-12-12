@@ -6,6 +6,7 @@ import com.example.security.UrlValidationResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +44,11 @@ class StreamMediaSniffer(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probedUrls: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+
+    fun cancelAll() {
+        scope.cancel()
+        probedUrls.clear()
+    }
 
     fun probeAsync(
         url: String,

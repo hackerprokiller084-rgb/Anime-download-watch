@@ -321,4 +321,46 @@ class FloatingDownloadAndHlsTest {
         assertEquals("https://cdn.example.org/ep09/master.m3u8", parsed.detectedVideoSrc)
         assertTrue(parsed.detectedMediaUrls.contains("https://cdn.example.org/ep09/direct_1080p.mp4"))
     }
+
+    @Test
+    fun `AxionWebViewClient shouldInterceptRequest runs safely on background Chrome_IOThread without touching WebView`() {
+        val detected = java.util.concurrent.CopyOnWriteArrayList<com.example.browser.DetectedMediaItem>()
+        val client = com.example.browser.AxionWebViewClient(
+            adBlocker = com.example.security.AdBlockerEngine(),
+            isAdBlockEnabled = { true },
+            currentPageTitleProvider = { "Naruto Episode 5 - HelloAnime" },
+            userAgentProvider = { "AxionTestUA/1.0" },
+            onPageStartedCallback = { _, _, _ -> },
+            onPageFinishedCallback = { _, _, _ -> },
+            onErrorCallback = {},
+            onNavigationBlockedCallback = {},
+            onMediaLinkDetected = { detected.add(it) }
+        )
+
+        val request = object : android.webkit.WebResourceRequest {
+            override fun getUrl() = android.net.Uri.parse("https://cdn.example.org/streams/ep05/master.m3u8")
+            override fun isForMainFrame() = false
+            override fun isRedirect() = false
+            override fun hasGesture() = false
+            override fun getMethod() = "GET"
+            override fun getRequestHeaders() = mapOf("Referer" to "https://embed.example.org/watch/5")
+        }
+
+        var threadFailure: Throwable? = null
+        val ioThread = Thread {
+            try {
+                client.shouldInterceptRequest(null, request)
+            } catch (t: Throwable) {
+                threadFailure = t
+            }
+        }
+        ioThread.start()
+        ioThread.join(5000L)
+        client.shutdown()
+
+        assertNull("shouldInterceptRequest threw on background thread: $threadFailure", threadFailure)
+        assertEquals(1, detected.size)
+        assertEquals("AxionTestUA/1.0", detected.first().userAgent)
+        assertEquals("https://embed.example.org/watch/5", detected.first().refererUrl)
+    }
 }

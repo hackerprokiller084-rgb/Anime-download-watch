@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
@@ -54,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +97,8 @@ import com.example.ui.components.ConfirmMediaDownloadDialog
 import com.example.ui.components.FormatBadge
 import com.example.ui.theme.LocalAxionColors
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun AnimeBrowserScreen(
@@ -128,9 +133,17 @@ fun AnimeBrowserScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val axionColors = LocalAxionColors.current
 
-    val latestAdBlockEnabled by rememberUpdatedState(adBlockerEnabled)
     val latestPageTitle by rememberUpdatedState(browserState.pageTitle)
     val latestSelectedQuality by rememberUpdatedState(selectedVideoQuality)
+
+    // Thread-safe refs and main-looper handler so Chrome_IOThread (shouldInterceptRequest) NEVER touches WebView or Compose State
+    val adBlockEnabledRef = remember { AtomicBoolean(adBlockerEnabled) }
+    val pageTitleRef = remember { AtomicReference(browserState.pageTitle) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    SideEffect {
+        adBlockEnabledRef.set(adBlockerEnabled)
+        pageTitleRef.set(browserState.pageTitle)
+    }
 
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -199,16 +212,19 @@ fun AnimeBrowserScreen(
     fun scanWebViewForMedia(targetWebView: WebView, pageUrl: String? = targetWebView.url) {
         if (!targetWebView.isAttachedToWindow) return
         runCatching {
+            val ua = targetWebView.settings.userAgentString
             targetWebView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
                 val inspection = WebPlayerQualityController.parseInspectionJson(raw)
                 reportInspectionMedia(
                     inspection = inspection,
                     pageUrl = pageUrl,
-                    userAgent = targetWebView.settings.userAgentString
+                    userAgent = ua
                 )
             }
         }
     }
+
+    val axionClientHolder = remember { AtomicReference<AxionWebViewClient?>(null) }
 
     // Single lifecycle-managed WebView instance preserved across tab switches, properly destroyed on exit
     val webView = remember {
@@ -219,58 +235,64 @@ fun AnimeBrowserScreen(
             )
             setBackgroundColor(android.graphics.Color.parseColor("#090A12"))
             WebViewConfigurator.configureSecureWebView(this)
+            // Cache User-Agent ONCE on UI thread so shouldInterceptRequest on Chrome_IOThread never calls WebView.getSettings()
+            val cachedUserAgent = runCatching { settings.userAgentString }.getOrNull()
 
-            webViewClient = AxionWebViewClient(
+            val client = AxionWebViewClient(
                 adBlocker = adBlockerEngine,
-                isAdBlockEnabled = { latestAdBlockEnabled },
-                currentPageTitleProvider = { latestPageTitle },
-                userAgentProvider = { settings.userAgentString },
+                isAdBlockEnabled = { adBlockEnabledRef.get() },
+                currentPageTitleProvider = { pageTitleRef.get() },
+                userAgentProvider = { cachedUserAgent },
                 onPageStartedCallback = onPageStarted,
                 onPageFinishedCallback = { url, back, forward ->
                     onPageFinished(url, back, forward)
                     // Inspect player safely without modifying playback
-                    evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
-                        val inspection = WebPlayerQualityController.parseInspectionJson(raw)
-                        reportInspectionMedia(
-                            inspection = inspection,
-                            pageUrl = url,
-                            userAgent = settings.userAgentString
-                        )
-                        if (inspection.playerType.supportsQualityLock &&
-                            !inspection.isDrmProtected &&
-                            latestSelectedQuality != VideoQualityOption.AUTO
-                        ) {
-                            evaluateJavascript(
-                                WebPlayerQualityController.buildApplyQualityScript(latestSelectedQuality)
-                            ) { _ ->
-                                evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
-                                    reportInspectionMedia(
-                                        inspection = WebPlayerQualityController.parseInspectionJson(updated),
-                                        pageUrl = url,
-                                        userAgent = settings.userAgentString
-                                    )
+                    runCatching {
+                        evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                            val inspection = WebPlayerQualityController.parseInspectionJson(raw)
+                            reportInspectionMedia(
+                                inspection = inspection,
+                                pageUrl = url,
+                                userAgent = cachedUserAgent
+                            )
+                            if (inspection.playerType.supportsQualityLock &&
+                                !inspection.isDrmProtected &&
+                                latestSelectedQuality != VideoQualityOption.AUTO
+                            ) {
+                                evaluateJavascript(
+                                    WebPlayerQualityController.buildApplyQualityScript(latestSelectedQuality)
+                                ) { _ ->
+                                    evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
+                                        reportInspectionMedia(
+                                            inspection = WebPlayerQualityController.parseInspectionJson(updated),
+                                            pageUrl = url,
+                                            userAgent = cachedUserAgent
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                     // Delayed rescan for JS players that mount shortly after initial page load
-                    postDelayed({
+                    mainHandler.postDelayed({
                         scanWebViewForMedia(this, url)
                     }, 2500L)
                 },
                 onErrorCallback = onBrowserError,
                 onNavigationBlockedCallback = onBlockedNotice,
                 onMediaLinkDetected = { item ->
-                    post { onMediaDetected(item, false) }
+                    mainHandler.post { onMediaDetected(item, false) }
                 },
                 onStreamDetected = { stream ->
-                    post { onStreamDetected(stream) }
+                    mainHandler.post { onStreamDetected(stream) }
                 }
             )
+            axionClientHolder.set(client)
+            webViewClient = client
 
             webChromeClient = AxionWebChromeClient(
                 adBlocker = adBlockerEngine,
-                isAdBlockEnabled = { latestAdBlockEnabled },
+                isAdBlockEnabled = { adBlockEnabledRef.get() },
                 onProgressChangedCallback = onProgressChanged,
                 onTitleChangedCallback = onTitleChanged,
                 onPopupBlockedCallback = {
@@ -325,25 +347,32 @@ fun AnimeBrowserScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            mainHandler.removeCallbacksAndMessages(null)
+            axionClientHolder.getAndSet(null)?.shutdown()
             fullscreenCallback?.onCustomViewHidden()
-            webView.stopLoading()
-            webView.webChromeClient = null
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            webView.destroy()
+            runCatching {
+                webView.stopLoading()
+                webView.webChromeClient = null
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.destroy()
+            }
         }
     }
 
     // Re-apply quality preference when changed in Settings/Dialog without reloading the video
     LaunchedEffect(selectedVideoQuality, webView) {
-        webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
-            val inspection = WebPlayerQualityController.parseInspectionJson(raw)
-            onPlayerInspected(inspection)
-            if (inspection.playerType.supportsQualityLock && !inspection.isDrmProtected) {
-                webView.evaluateJavascript(
-                    WebPlayerQualityController.buildApplyQualityScript(selectedVideoQuality)
-                ) { _ ->
-                    webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
-                        onPlayerInspected(WebPlayerQualityController.parseInspectionJson(updated))
+        if (!webView.isAttachedToWindow) return@LaunchedEffect
+        runCatching {
+            webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                val inspection = WebPlayerQualityController.parseInspectionJson(raw)
+                onPlayerInspected(inspection)
+                if (inspection.playerType.supportsQualityLock && !inspection.isDrmProtected) {
+                    webView.evaluateJavascript(
+                        WebPlayerQualityController.buildApplyQualityScript(selectedVideoQuality)
+                    ) { _ ->
+                        webView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
+                            onPlayerInspected(WebPlayerQualityController.parseInspectionJson(updated))
+                        }
                     }
                 }
             }
