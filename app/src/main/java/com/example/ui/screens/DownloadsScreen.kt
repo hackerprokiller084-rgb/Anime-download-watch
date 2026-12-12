@@ -22,12 +22,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,6 +62,8 @@ import com.example.ui.components.EmptyMediaStateCard
 import com.example.ui.components.FormatBadge
 import com.example.ui.theme.LocalAxionColors
 
+private enum class DownloadFilter { ALL, ACTIVE, COMPLETED }
+
 @Composable
 fun DownloadsScreen(
     isVisible: Boolean,
@@ -70,6 +75,7 @@ fun DownloadsScreen(
     onRetry: (String) -> Unit,
     onCancel: (String) -> Unit,
     onRemove: (String) -> Unit,
+    onPlayCompleted: (DownloadEntity) -> Unit,
     onOpenBrowser: () -> Unit,
     onBackToHome: () -> Unit,
     modifier: Modifier = Modifier
@@ -79,6 +85,24 @@ fun DownloadsScreen(
     }
 
     var showAddUrlDialog by remember { mutableStateOf(false) }
+    var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
+
+    val activeCount = remember(downloads) {
+        downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+    }
+    val completedCount = remember(downloads) {
+        downloads.count { it.status == DownloadStatus.COMPLETED }
+    }
+    val visibleDownloads = remember(downloads, selectedFilter) {
+        when (selectedFilter) {
+            DownloadFilter.ALL -> downloads.sortedWith(
+                compareBy<DownloadEntity> { it.status == DownloadStatus.COMPLETED }
+                    .thenByDescending { it.updatedAt }
+            )
+            DownloadFilter.ACTIVE -> downloads.filter { it.status != DownloadStatus.COMPLETED }
+            DownloadFilter.COMPLETED -> downloads.filter { it.status == DownloadStatus.COMPLETED }
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -104,7 +128,7 @@ fun DownloadsScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "${downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }} active · Saving to Download/AXION_ANIME/",
+                            text = "$activeCount active · $completedCount saved in Download/AXION_ANIME/",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -126,7 +150,34 @@ fun DownloadsScreen(
                 }
             }
 
-            if (downloads.isEmpty()) {
+            // Filter Chips: All / Active / Completed
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedFilter == DownloadFilter.ALL,
+                        onClick = { selectedFilter = DownloadFilter.ALL },
+                        label = { Text("${stringResource(R.string.downloads_filter_all)} (${downloads.size})") },
+                        modifier = Modifier.testTag("downloads_filter_all")
+                    )
+                    FilterChip(
+                        selected = selectedFilter == DownloadFilter.ACTIVE,
+                        onClick = { selectedFilter = DownloadFilter.ACTIVE },
+                        label = { Text("${stringResource(R.string.downloads_filter_active)} (${downloads.size - completedCount})") },
+                        modifier = Modifier.testTag("downloads_filter_active")
+                    )
+                    FilterChip(
+                        selected = selectedFilter == DownloadFilter.COMPLETED,
+                        onClick = { selectedFilter = DownloadFilter.COMPLETED },
+                        label = { Text("${stringResource(R.string.downloads_filter_completed)} ($completedCount)") },
+                        modifier = Modifier.testTag("downloads_filter_completed")
+                    )
+                }
+            }
+
+            if (visibleDownloads.isEmpty()) {
                 item {
                     EmptyMediaStateCard(
                         title = stringResource(R.string.downloads_empty_title),
@@ -136,7 +187,7 @@ fun DownloadsScreen(
                     )
                 }
             } else {
-                items(downloads, key = { it.id }) { item ->
+                items(visibleDownloads, key = { it.id }) { item ->
                     DownloadTaskCard(
                         item = item,
                         metrics = liveMetrics[item.id],
@@ -144,7 +195,8 @@ fun DownloadsScreen(
                         onResume = { onResume(item.id) },
                         onRetry = { onRetry(item.id) },
                         onCancel = { onCancel(item.id) },
-                        onRemove = { onRemove(item.id) }
+                        onRemove = { onRemove(item.id) },
+                        onPlayCompleted = { onPlayCompleted(item) }
                     )
                 }
             }
@@ -181,17 +233,18 @@ private fun DownloadTaskCard(
     onResume: () -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onPlayCompleted: () -> Unit
 ) {
     val axionColors = LocalAxionColors.current
     val downloadedBytes = metrics?.downloadedBytes ?: item.downloadedBytes
     val totalBytes = metrics?.totalBytes?.takeIf { it > 0L } ?: item.totalBytes
     val speed = metrics?.speedBytesPerSec ?: 0L
 
-    val rawFraction = if (totalBytes > 0L) {
-        (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    val rawFraction = when {
+        item.status == DownloadStatus.COMPLETED -> 1f
+        totalBytes > 0L -> (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
     }
     val animatedProgress by animateFloatAsState(
         targetValue = rawFraction,
@@ -427,7 +480,60 @@ private fun DownloadTaskCard(
                         }
                     }
 
-                    DownloadStatus.COMPLETED -> Unit
+                    DownloadStatus.COMPLETED -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = axionColors.success,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.downloads_saved_phone_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = axionColors.success,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onPlayCompleted,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("play_completed_download_${item.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.downloads_play))
+                            }
+                            IconButton(
+                                onClick = onRemove,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("remove_download_${item.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete download entry",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

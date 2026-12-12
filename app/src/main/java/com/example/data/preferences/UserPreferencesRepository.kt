@@ -21,7 +21,8 @@ data class UserSettings(
     val downloadNotificationsEnabled: Boolean = true,
     val darkThemeEnabled: Boolean = true,
     val videoQualityMode: VideoQualityMode = VideoQualityMode.AUTO,
-    val preferredVideoQuality: VideoQualityOption = VideoQualityOption.AUTO
+    val preferredVideoQuality: VideoQualityOption = VideoQualityOption.AUTO,
+    val floatingDownloadButtonVisible: Boolean = true
 ) {
     /** Effective quality target: always AUTO if mode is AUTO, otherwise locked resolution. */
     val effectiveQualityOption: VideoQualityOption
@@ -42,6 +43,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DARK_THEME = booleanPreferencesKey("dark_theme_enabled")
         val VIDEO_QUALITY_MODE = stringPreferencesKey("video_quality_mode")
         val PREFERRED_VIDEO_QUALITY = stringPreferencesKey("preferred_video_quality")
+        val FLOATING_DOWNLOAD_VISIBLE = booleanPreferencesKey("floating_download_button_visible")
     }
 
     val settingsFlow: Flow<UserSettings> = context.axionSettingsDataStore.data.map { prefs ->
@@ -52,7 +54,8 @@ class UserPreferencesRepository(private val context: Context) {
             downloadNotificationsEnabled = prefs[Keys.NOTIFICATIONS] ?: true,
             darkThemeEnabled = prefs[Keys.DARK_THEME] ?: true,
             videoQualityMode = mode,
-            preferredVideoQuality = storedQuality
+            preferredVideoQuality = storedQuality,
+            floatingDownloadButtonVisible = prefs[Keys.FLOATING_DOWNLOAD_VISIBLE] ?: true
         )
     }
 
@@ -91,5 +94,9 @@ class UserPreferencesRepository(private val context: Context) {
                 VideoQualityMode.MANUAL_LOCKED.name
             }
         }
+    }
+
+    suspend fun setFloatingDownloadButtonVisible(visible: Boolean) {
+        context.axionSettingsDataStore.edit { it[Keys.FLOATING_DOWNLOAD_VISIBLE] = visible }
     }
 }

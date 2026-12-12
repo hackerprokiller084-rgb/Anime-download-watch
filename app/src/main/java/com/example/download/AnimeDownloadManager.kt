@@ -1,6 +1,7 @@
 package com.example.download
 
 import android.content.Context
+import android.webkit.CookieManager
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.DownloadStatus
@@ -13,13 +14,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -96,6 +98,7 @@ class AnimeDownloadManager(
     private val _liveMetrics = MutableStateFlow<Map<String, LiveTransferMetrics>>(emptyMap())
     val liveMetrics: StateFlow<Map<String, LiveTransferMetrics>> = _liveMetrics.asStateFlow()
 
+    val allDownloads: Flow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
     val activeAndQueuedDownloads: Flow<List<DownloadEntity>> = downloadDao.observeActiveAndQueueDownloads()
     val completedDownloads: Flow<List<DownloadEntity>> = downloadDao.observeCompletedDownloads()
     val recentCompletedDownloads: Flow<List<DownloadEntity>> = downloadDao.observeRecentCompletedDownloads(5)
@@ -257,9 +260,25 @@ class AnimeDownloadManager(
         val tempFile = UrlAndMediaValidator.resolveSafeTempFile(tempDownloadsDir, downloadId)
         val existingBytes = if (tempFile.exists() && entity.supportsResume) tempFile.length() else 0L
 
-        val notifEnabled = preferencesRepository.settingsFlow.first().downloadNotificationsEnabled
+        val settings = preferencesRepository.settingsFlow.first()
+        val notifEnabled = settings.downloadNotificationsEnabled
         if (notifEnabled) {
             DownloadForegroundService.start(context, "${entity.animeTitle} · ${entity.episodeName}")
+        }
+
+        // Route HLS (.m3u8, HLS format, or mpegurl MIME) streams through segment-assembly downloader
+        val isHls = entity.format.equals("M3U8", ignoreCase = true) ||
+            entity.format.equals("HLS", ignoreCase = true) ||
+            entity.mimeType.contains("mpegurl", ignoreCase = true) ||
+            UrlAndMediaValidator.isProbableAdaptiveStreamUrl(entity.url, entity.mimeType)
+        if (isHls) {
+            executeHlsDownload(
+                entity = entity,
+                tempFile = tempFile,
+                notifEnabled = notifEnabled,
+                preferredQuality = settings.effectiveQualityOption
+            )
+            return
         }
 
         downloadDao.updateProgress(
@@ -280,17 +299,23 @@ class AnimeDownloadManager(
         if (!entity.userAgent.isNullOrBlank()) {
             requestBuilder.header("User-Agent", entity.userAgent)
         }
+        runCatching { CookieManager.getInstance().getCookie(entity.url) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { requestBuilder.header("Cookie", it) }
         if (existingBytes > 0L) {
             requestBuilder.header("Range", "bytes=$existingBytes-")
         }
 
         try {
+            var handoffToHlsUrl: String? = null
             okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                 // Guard against redirect to non-HTTPS or private network host
                 val finalUrl = response.request.url.toString()
+                val responseContentType = response.header("Content-Type")
                 val finalValidation = UrlAndMediaValidator.validateDownloadUrl(
                     rawUrl = finalUrl,
-                    mimeTypeHint = response.header("Content-Type") ?: entity.mimeType
+                    mimeTypeHint = responseContentType ?: entity.mimeType
                 )
                 if (finalValidation is UrlValidationResult.Invalid) {
                     failDownload(entity, finalValidation.reason)
@@ -304,6 +329,12 @@ class AnimeDownloadManager(
                     }
                     failDownload(entity, "Server returned HTTP ${response.code}")
                     return
+                }
+
+                // If an extensionless URL actually returns an HLS playlist, hand off to HLS downloader
+                if (responseContentType?.contains("mpegurl", ignoreCase = true) == true) {
+                    handoffToHlsUrl = finalUrl
+                    return@use
                 }
 
                 val isPartial = response.code == 206
@@ -326,7 +357,8 @@ class AnimeDownloadManager(
 
                 body.byteStream().use { inputStream ->
                     FileOutputStream(tempFile, appendMode).use { outputStream ->
-                        while (scope.isActive) {
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
                             val bytesRead = inputStream.read(buffer)
                             if (bytesRead == -1) break
                             outputStream.write(buffer, 0, bytesRead)
@@ -366,7 +398,9 @@ class AnimeDownloadManager(
                     finalBytes = downloadedBytes,
                     savedUri = saved.contentUri,
                     savedDisplayPath = saved.displayPath,
-                    fileName = saved.finalFileName
+                    fileName = saved.finalFileName,
+                    format = entity.format,
+                    mimeType = entity.mimeType
                 )
 
                 val latestNotifEnabled = preferencesRepository.settingsFlow.first().downloadNotificationsEnabled
@@ -379,11 +413,189 @@ class AnimeDownloadManager(
                     enabled = latestNotifEnabled
                 )
             }
+            handoffToHlsUrl?.let { hlsUrl ->
+                executeHlsDownload(
+                    entity = entity.copy(url = hlsUrl),
+                    tempFile = tempFile,
+                    notifEnabled = notifEnabled,
+                    preferredQuality = settings.effectiveQualityOption
+                )
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             val friendly = e.message?.take(120) ?: "Network error during download"
             failDownload(entity, friendly)
+        }
+    }
+
+    private suspend fun executeHlsDownload(
+        entity: DownloadEntity,
+        tempFile: File,
+        notifEnabled: Boolean,
+        preferredQuality: com.example.player.VideoQualityOption
+    ) {
+        try {
+            downloadDao.updateProgress(
+                id = entity.id,
+                status = DownloadStatus.DOWNLOADING,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                supportsResume = false
+            )
+
+            var currentPlaylistUrl = entity.url
+            var mediaPlaylist: HlsParseResult.MediaPlaylist? = null
+
+            // Resolve master -> media playlist (max 2 hops)
+            for (hop in 0 until 2) {
+                currentCoroutineContext().ensureActive()
+                val text = fetchTextResponse(currentPlaylistUrl, entity.refererUrl, entity.userAgent)
+                when (val parsed = HlsPlaylistParser.parse(currentPlaylistUrl, text, preferredQuality)) {
+                    is HlsParseResult.MasterPlaylist -> {
+                        currentPlaylistUrl = parsed.selectedVariantUrl
+                    }
+                    is HlsParseResult.MediaPlaylist -> {
+                        mediaPlaylist = parsed
+                        break
+                    }
+                    is HlsParseResult.Unsupported -> {
+                        failDownload(entity, parsed.reason)
+                        return
+                    }
+                }
+            }
+
+            val resolved = mediaPlaylist
+            if (resolved == null) {
+                failDownload(entity, "Unable to resolve downloadable HLS segments.")
+                return
+            }
+
+            val allSegmentUrls = buildList {
+                resolved.initSegmentUrl?.let { add(it) }
+                addAll(resolved.segmentUrls)
+            }
+            val totalSegments = allSegmentUrls.size.coerceAtLeast(1)
+
+            var downloadedBytes = 0L
+            var completedSegments = 0
+            var lastEmitTime = System.currentTimeMillis()
+            var bytesSinceEmit = 0L
+            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+
+            FileOutputStream(tempFile, false).use { output ->
+                for (segUrl in allSegmentUrls) {
+                    currentCoroutineContext().ensureActive()
+                    val segReq = buildMediaRequest(segUrl, entity.refererUrl, entity.userAgent)
+                    okHttpClient.newCall(segReq).execute().use { resp ->
+                        val finalSegUrl = resp.request.url.toString()
+                        if (UrlAndMediaValidator.validateDownloadUrl(finalSegUrl, "video/mp2t") is UrlValidationResult.Invalid) {
+                            throw IOException("Blocked unsafe redirect during stream download")
+                        }
+                        if (!resp.isSuccessful) {
+                            throw IOException("Segment HTTP ${resp.code}")
+                        }
+                        val body = resp.body ?: throw IOException("Empty segment body")
+                        body.byteStream().use { input ->
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                currentCoroutineContext().ensureActive()
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                bytesSinceEmit += read
+                            }
+                        }
+                    }
+                    completedSegments++
+                    val estimatedTotalBytes = ((downloadedBytes.toDouble() / completedSegments) * totalSegments).toLong()
+                        .coerceAtLeast(downloadedBytes)
+
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - lastEmitTime
+                    if (elapsed >= PROGRESS_EMIT_INTERVAL_MS || completedSegments == totalSegments) {
+                        val speed = (bytesSinceEmit * 1000L) / elapsed.coerceAtLeast(1L)
+                        emitProgress(
+                            entity = entity,
+                            downloaded = downloadedBytes,
+                            total = estimatedTotalBytes,
+                            speed = speed,
+                            supportsResume = false,
+                            notifEnabled = notifEnabled
+                        )
+                        lastEmitTime = now
+                        bytesSinceEmit = 0L
+                    }
+                }
+                output.flush()
+            }
+
+            val finalExt = if (resolved.isFragmentedMp4) "mp4" else "ts"
+            val finalMime = if (resolved.isFragmentedMp4) "video/mp4" else "video/mp2t"
+            val finalFileName = UrlAndMediaValidator.buildSafeMediaFileName(
+                animeTitle = entity.animeTitle,
+                episodeName = entity.episodeName,
+                format = finalExt
+            )
+
+            val saved = storageManager.publishToDownloadFolder(
+                sourceFile = tempFile,
+                desiredFileName = finalFileName,
+                mimeType = finalMime
+            )
+            runCatching { tempFile.delete() }
+
+            downloadDao.markCompleted(
+                id = entity.id,
+                finalBytes = downloadedBytes,
+                savedUri = saved.contentUri,
+                savedDisplayPath = saved.displayPath,
+                fileName = saved.finalFileName,
+                format = finalExt.uppercase(),
+                mimeType = finalMime
+            )
+
+            val latestNotifEnabled = preferencesRepository.settingsFlow.first().downloadNotificationsEnabled
+            notificationHelper.showDownloadCompleteNotification(
+                downloadId = entity.id,
+                animeTitle = entity.animeTitle,
+                episodeName = entity.episodeName,
+                contentUri = saved.contentUri,
+                mimeType = finalMime,
+                enabled = latestNotifEnabled
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            runCatching { tempFile.delete() }
+            failDownload(entity, e.message?.take(120) ?: "Stream download failed")
+        }
+    }
+
+    private fun buildMediaRequest(url: String, referer: String?, userAgent: String?): Request {
+        val builder = Request.Builder().url(url).header("Accept", "*/*")
+        if (!referer.isNullOrBlank() && referer.startsWith("https://")) {
+            builder.header("Referer", referer)
+        }
+        if (!userAgent.isNullOrBlank()) {
+            builder.header("User-Agent", userAgent)
+        }
+        runCatching { CookieManager.getInstance().getCookie(url) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { builder.header("Cookie", it) }
+        return builder.build()
+    }
+
+    private fun fetchTextResponse(url: String, referer: String?, userAgent: String?): String {
+        val req = buildMediaRequest(url, referer, userAgent)
+        okHttpClient.newCall(req).execute().use { resp ->
+            val finalUrl = resp.request.url.toString()
+            if (UrlAndMediaValidator.validateDownloadUrl(finalUrl, "application/vnd.apple.mpegurl") is UrlValidationResult.Invalid) {
+                throw IOException("Blocked unsafe playlist redirect")
+            }
+            if (!resp.isSuccessful) throw IOException("Playlist HTTP ${resp.code}")
+            return resp.body?.string() ?: throw IOException("Empty playlist response")
         }
     }
 

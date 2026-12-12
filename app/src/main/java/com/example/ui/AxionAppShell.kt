@@ -86,6 +86,7 @@ fun AxionAppShell(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val networkState by viewModel.networkState.collectAsStateWithLifecycle()
     val shieldStats by viewModel.shieldStats.collectAsStateWithLifecycle()
+    val allDownloads by viewModel.allDownloads.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val completedDownloads by viewModel.completedDownloads.collectAsStateWithLifecycle()
     val recentDownloads by viewModel.recentCompletedDownloads.collectAsStateWithLifecycle()
@@ -211,6 +212,8 @@ fun AxionAppShell(
                             shieldStats = shieldStats,
                             adBlockerEngine = viewModel.adBlockerEngine,
                             selectedVideoQuality = settings.effectiveQualityOption,
+                            floatingDownloadButtonVisible = settings.floatingDownloadButtonVisible,
+                            onSetFloatingDownloadButtonVisible = viewModel::setFloatingDownloadButtonVisible,
                             onSelectVideoQuality = viewModel::setPreferredVideoQuality,
                             onPageStarted = viewModel::onPageStarted,
                             onPageFinished = viewModel::onPageFinished,
@@ -268,7 +271,7 @@ fun AxionAppShell(
                         AxionTab.DOWNLOADS -> {
                             DownloadsScreen(
                                 isVisible = true,
-                                downloads = activeDownloads,
+                                downloads = allDownloads,
                                 liveMetrics = liveMetrics,
                                 onAddDirectDownload = { url, title, episode ->
                                     viewModel.startDownload(
@@ -282,6 +285,7 @@ fun AxionAppShell(
                                 onRetry = viewModel::retryDownload,
                                 onCancel = viewModel::cancelDownload,
                                 onRemove = viewModel::removeDownload,
+                                onPlayCompleted = playMedia,
                                 onOpenBrowser = { viewModel.selectTab(AxionTab.BROWSER) },
                                 onBackToHome = { viewModel.selectTab(AxionTab.HOME) },
                                 modifier = Modifier
@@ -314,6 +318,7 @@ fun AxionAppShell(
                                 onToggleAdBlocker = viewModel::setAdBlockerEnabled,
                                 onToggleNotifications = viewModel::setDownloadNotificationsEnabled,
                                 onToggleDarkTheme = viewModel::setDarkThemeEnabled,
+                                onToggleFloatingDownloadButton = viewModel::setFloatingDownloadButtonVisible,
                                 onSelectVideoQualityMode = viewModel::setVideoQualityMode,
                                 onSelectPreferredQuality = viewModel::setPreferredVideoQuality,
                                 onClearHistory = viewModel::clearDownloadHistory,
@@ -334,6 +339,24 @@ fun AxionAppShell(
             AxionVideoPlayerOverlay(
                 session = session,
                 selectedQuality = settings.effectiveQualityOption,
+                floatingDownloadButtonVisible = settings.floatingDownloadButtonVisible,
+                onSetFloatingDownloadButtonVisible = viewModel::setFloatingDownloadButtonVisible,
+                onDownloadCurrentStream = { activeSession ->
+                    val meta = com.example.security.UrlAndMediaValidator.parseMediaMetadata(
+                        url = activeSession.streamUrl,
+                        pageTitle = activeSession.title
+                    )
+                    viewModel.closeMedia3Player()
+                    viewModel.startDownload(
+                        url = activeSession.streamUrl,
+                        animeTitle = meta.animeTitle,
+                        episodeName = meta.episodeName,
+                        mimeTypeHint = meta.mimeType,
+                        refererUrl = activeSession.refererUrl,
+                        userAgent = activeSession.userAgent,
+                        navigateToDownloads = true
+                    )
+                },
                 onSelectQuality = viewModel::setPreferredVideoQuality,
                 onClose = viewModel::closeMedia3Player,
                 modifier = Modifier

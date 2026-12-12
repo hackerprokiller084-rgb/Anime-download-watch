@@ -101,4 +101,15 @@
     <string name="player_buffering_auto">Buffering stream…</string>
     <string name="player_open_media3">Open in Axion Media3 Player</string>
     <string name="player_quality_unsupported_notice">This embedded player does not expose quality controls to WebView. Axion will not fake quality locking or interfere with playback.</string>
+
+    <!-- Floating Stream Download Button & Manager Filters -->
+    <string name="floating_download_episode">Download Ep</string>
+    <string name="floating_download_hide">Hide download button</string>
+    <string name="floating_download_show">Show download button</string>
+    <string name="settings_floating_download_title">Floating Download Button</string>
+    <string name="settings_floating_download_desc">Show a quick floating Download button while streaming anime episodes. You can hide it anytime.</string>
+    <string name="downloads_filter_all">All</string>
+    <string name="downloads_filter_active">Active</string>
+    <string name="downloads_filter_completed">Completed</string>
+    <string name="downloads_saved_phone_label">Saved in Phone Downloads (Download/AXION_ANIME)</string>
 </resources>

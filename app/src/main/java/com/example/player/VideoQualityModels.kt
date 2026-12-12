@@ -90,6 +90,8 @@ data class WebPlayerInspectionResult(
     val isBuffering: Boolean = false,
     val isLocked: Boolean = false,
     val isDrmProtected: Boolean = false,
+    val detectedVideoSrc: String? = null,
+    val detectedMediaUrls: List<String> = emptyList(),
     val statusMessage: String = "Open an episode to detect the active video player."
 )
 

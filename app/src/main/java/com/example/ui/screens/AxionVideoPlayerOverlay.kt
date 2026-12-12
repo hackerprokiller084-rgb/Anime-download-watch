@@ -28,12 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -79,6 +81,7 @@ import com.example.R
 import com.example.player.Media3PlaybackSession
 import com.example.player.Media3QualityController
 import com.example.player.Media3TrackOption
+import com.example.player.StreamProtocol
 import com.example.player.VideoQualityOption
 import com.example.ui.theme.LocalAxionColors
 import kotlinx.coroutines.delay
@@ -89,6 +92,9 @@ import java.util.Locale
 fun AxionVideoPlayerOverlay(
     session: Media3PlaybackSession,
     selectedQuality: VideoQualityOption,
+    floatingDownloadButtonVisible: Boolean,
+    onSetFloatingDownloadButtonVisible: (Boolean) -> Unit,
+    onDownloadCurrentStream: (Media3PlaybackSession) -> Unit,
     onSelectQuality: (VideoQualityOption) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -517,6 +523,62 @@ fun AxionVideoPlayerOverlay(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = axionColors.accentCyan
                             )
+                        }
+                    }
+                }
+
+                // Hideable Floating Download Button inside Media3 player for online streams
+                if (floatingDownloadButtonVisible && session.protocol != StreamProtocol.LOCAL) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xD9090A12),
+                        border = BorderStroke(1.dp, axionColors.accentViolet.copy(alpha = 0.8f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 16.dp, bottom = 78.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 6.dp, end = 2.dp, top = 3.dp, bottom = 3.dp)
+                        ) {
+                            Surface(
+                                onClick = { onDownloadCurrentStream(session) },
+                                shape = RoundedCornerShape(20.dp),
+                                color = axionColors.accentViolet,
+                                modifier = Modifier.testTag("media3_floating_download_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = stringResource(R.string.floating_download_episode),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.floating_download_episode),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onSetFloatingDownloadButtonVisible(false) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("media3_floating_download_hide_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    contentDescription = stringResource(R.string.floating_download_hide),
+                                    tint = Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

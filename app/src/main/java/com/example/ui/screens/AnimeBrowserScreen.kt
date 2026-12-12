@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -78,12 +80,14 @@ import com.example.browser.WebPlayerQualityController
 import com.example.browser.WebViewConfigurator
 import com.example.network.NetworkState
 import com.example.player.DetectedStreamItem
+import com.example.player.StreamProtocol
 import com.example.player.VideoQualityOption
 import com.example.player.WebPlayerInspectionResult
 import com.example.security.AdBlockFilterList
 import com.example.security.AdBlockerEngine
 import com.example.security.ShieldStats
 import com.example.security.UrlAndMediaValidator
+import com.example.security.UrlValidationResult
 import com.example.ui.BrowserUiState
 import com.example.ui.components.AxionSurfaceCard
 import com.example.ui.components.ConfirmMediaDownloadDialog
@@ -100,6 +104,8 @@ fun AnimeBrowserScreen(
     shieldStats: ShieldStats,
     adBlockerEngine: AdBlockerEngine,
     selectedVideoQuality: VideoQualityOption,
+    floatingDownloadButtonVisible: Boolean,
+    onSetFloatingDownloadButtonVisible: (Boolean) -> Unit,
     onSelectVideoQuality: (VideoQualityOption) -> Unit,
     onPageStarted: (String, Boolean, Boolean) -> Unit,
     onPageFinished: (String, Boolean, Boolean) -> Unit,
@@ -132,6 +138,78 @@ fun AnimeBrowserScreen(
     var showDetectedMediaDialog by remember { mutableStateOf(false) }
     var showQualityControlDialog by remember { mutableStateOf(false) }
 
+    fun reportInspectionMedia(
+        inspection: WebPlayerInspectionResult,
+        pageUrl: String?,
+        userAgent: String?
+    ) {
+        onPlayerInspected(inspection)
+        if (inspection.isDrmProtected) return
+
+        val candidateUrls = buildList {
+            inspection.detectedVideoSrc?.let { add(it) }
+            addAll(inspection.detectedMediaUrls)
+        }.distinct()
+
+        for (srcUrl in candidateUrls) {
+            if (UrlAndMediaValidator.isHlsSegmentUrl(srcUrl)) continue
+            if (UrlAndMediaValidator.validateDownloadUrl(srcUrl) is UrlValidationResult.Invalid) continue
+
+            val isAdaptive = UrlAndMediaValidator.isProbableAdaptiveStreamUrl(srcUrl)
+            val isDash = srcUrl.contains(".mpd", ignoreCase = true)
+            val mimeHint = when {
+                isAdaptive && !isDash -> "application/vnd.apple.mpegurl"
+                else -> null
+            }
+            val meta = UrlAndMediaValidator.parseMediaMetadata(
+                url = srcUrl,
+                pageTitle = latestPageTitle,
+                mimeType = mimeHint
+            )
+            if (!isDash) {
+                onMediaDetected(
+                    DetectedMediaItem(
+                        url = srcUrl,
+                        animeTitle = meta.animeTitle,
+                        episodeName = meta.episodeName,
+                        format = if (isAdaptive) "HLS" else meta.format,
+                        mimeType = if (isAdaptive) "application/vnd.apple.mpegurl" else meta.mimeType,
+                        refererUrl = pageUrl,
+                        userAgent = userAgent
+                    ),
+                    false
+                )
+            }
+            onStreamDetected(
+                DetectedStreamItem(
+                    url = srcUrl,
+                    title = "${meta.animeTitle} · ${meta.episodeName}",
+                    protocol = when {
+                        isDash -> StreamProtocol.DASH
+                        isAdaptive -> StreamProtocol.HLS
+                        else -> StreamProtocol.PROGRESSIVE
+                    },
+                    refererUrl = pageUrl,
+                    userAgent = userAgent
+                )
+            )
+        }
+    }
+
+    fun scanWebViewForMedia(targetWebView: WebView, pageUrl: String? = targetWebView.url) {
+        if (!targetWebView.isAttachedToWindow) return
+        runCatching {
+            targetWebView.evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
+                val inspection = WebPlayerQualityController.parseInspectionJson(raw)
+                reportInspectionMedia(
+                    inspection = inspection,
+                    pageUrl = pageUrl,
+                    userAgent = targetWebView.settings.userAgentString
+                )
+            }
+        }
+    }
+
     // Single lifecycle-managed WebView instance preserved across tab switches, properly destroyed on exit
     val webView = remember {
         WebView(context).apply {
@@ -153,7 +231,11 @@ fun AnimeBrowserScreen(
                     // Inspect player safely without modifying playback
                     evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { raw ->
                         val inspection = WebPlayerQualityController.parseInspectionJson(raw)
-                        onPlayerInspected(inspection)
+                        reportInspectionMedia(
+                            inspection = inspection,
+                            pageUrl = url,
+                            userAgent = settings.userAgentString
+                        )
                         if (inspection.playerType.supportsQualityLock &&
                             !inspection.isDrmProtected &&
                             latestSelectedQuality != VideoQualityOption.AUTO
@@ -162,11 +244,19 @@ fun AnimeBrowserScreen(
                                 WebPlayerQualityController.buildApplyQualityScript(latestSelectedQuality)
                             ) { _ ->
                                 evaluateJavascript(WebPlayerQualityController.buildInspectPlayerScript()) { updated ->
-                                    onPlayerInspected(WebPlayerQualityController.parseInspectionJson(updated))
+                                    reportInspectionMedia(
+                                        inspection = WebPlayerQualityController.parseInspectionJson(updated),
+                                        pageUrl = url,
+                                        userAgent = settings.userAgentString
+                                    )
                                 }
                             }
                         }
                     }
+                    // Delayed rescan for JS players that mount shortly after initial page load
+                    postDelayed({
+                        scanWebViewForMedia(this, url)
+                    }, 2500L)
                 },
                 onErrorCallback = onBrowserError,
                 onNavigationBlockedCallback = onBlockedNotice,
@@ -189,6 +279,7 @@ fun AnimeBrowserScreen(
                 onEnterFullscreen = { view, callback ->
                     fullscreenView = view
                     fullscreenCallback = callback
+                    scanWebViewForMedia(this)
                 },
                 onExitFullscreen = {
                     fullscreenCallback?.onCustomViewHidden()
@@ -442,7 +533,10 @@ fun AnimeBrowserScreen(
                     }
 
                     IconButton(
-                        onClick = { showDetectedMediaDialog = true },
+                        onClick = {
+                            scanWebViewForMedia(webView)
+                            showDetectedMediaDialog = true
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("browser_detected_media_button")
@@ -585,6 +679,76 @@ fun AnimeBrowserScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+
+            // Hideable Floating Download Button while streaming anime (remains accessible above fullscreen too)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = floatingDownloadButtonVisible && !showErrorOverlay,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            ) {
+                val detectedCount = browserState.detectedMedia.size
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.2.dp, axionColors.accentViolet.copy(alpha = 0.85f)),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                scanWebViewForMedia(webView)
+                                showDetectedMediaDialog = true
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("floating_download_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = stringResource(R.string.floating_download_episode),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (detectedCount > 0) {
+                                        "${stringResource(R.string.floating_download_episode)} ($detectedCount)"
+                                    } else {
+                                        stringResource(R.string.floating_download_episode)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                onSetFloatingDownloadButtonVisible(false)
+                                onBlockedNotice("Download button hidden. Tap the Download icon in toolbar or Settings to show it again.")
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("floating_download_hide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = stringResource(R.string.floating_download_hide),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -644,56 +808,114 @@ fun AnimeBrowserScreen(
                     tint = MaterialTheme.colorScheme.secondary
                 )
             },
-            title = { Text("Detected Media Links") },
+            title = { Text("Detected Episodes") },
             text = {
-                if (browserState.detectedMedia.isEmpty()) {
-                    Text(
-                        text = "No direct downloadable video links detected on this page yet. Open an episode download link or play a direct MP4 stream to capture it.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.height(260.dp)
-                    ) {
-                        items(browserState.detectedMedia, key = { it.url }) { media ->
-                            AxionSurfaceCard(
-                                onClick = {
-                                    showDetectedMediaDialog = false
-                                    onOpenDownloadPrompt(media)
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (browserState.detectedMedia.isEmpty()) {
+                        Text(
+                            text = "No episode video stream detected yet. Play an episode or tap a video download link on HelloAnime, then tap Download Ep.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "Tap Download to save to Phone Downloads (Download/AXION_ANIME) and track progress in Download Manager.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.height(250.dp)
+                        ) {
+                            items(browserState.detectedMedia, key = { it.url }) { media ->
+                                AxionSurfaceCard(
+                                    onClick = {
+                                        showDetectedMediaDialog = false
+                                        onOpenDownloadPrompt(media)
+                                    },
+                                    modifier = Modifier.testTag("detected_episode_item")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = media.animeTitle,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = media.episodeName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = media.animeTitle,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = media.episodeName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                FormatBadge(format = media.format)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                showDetectedMediaDialog = false
+                                                onOpenDownloadPrompt(media)
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = "Download episode",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Download")
+                                        }
                                     }
-                                    FormatBadge(format = media.format)
-                                    Icon(
-                                        imageVector = Icons.Rounded.Download,
-                                        contentDescription = "Download media",
-                                        tint = MaterialTheme.colorScheme.secondary
-                                    )
                                 }
                             }
                         }
                     }
+
+                    if (!floatingDownloadButtonVisible) {
+                        HorizontalDivider()
+                        TextButton(
+                            onClick = {
+                                onSetFloatingDownloadButtonVisible(true)
+                            },
+                            modifier = Modifier.testTag("floating_download_show_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Visibility,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.floating_download_show))
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { scanWebViewForMedia(webView) },
+                    modifier = Modifier.testTag("detected_media_rescan_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Scan Again")
                 }
             },
             confirmButton = {

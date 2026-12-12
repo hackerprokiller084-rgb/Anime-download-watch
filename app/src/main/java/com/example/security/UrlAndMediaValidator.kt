@@ -31,6 +31,7 @@ object UrlAndMediaValidator {
         "m4v" to "video/x-m4v",
         "mov" to "video/quicktime",
         "ts" to "video/mp2t",
+        "m3u8" to "application/vnd.apple.mpegurl",
         "mp3" to "audio/mpeg",
         "aac" to "audio/aac",
         "m4a" to "audio/mp4"
@@ -104,6 +105,7 @@ object UrlAndMediaValidator {
         }
 
         val resolvedExt = when {
+            normalizedMime != null && normalizedMime.contains("mpegurl") -> "m3u8"
             detectedExt in supportedMediaExtensions -> detectedExt
             normalizedMime != null && normalizedMime.startsWith("video/") -> extensionFromMime(normalizedMime)
             normalizedMime != null && normalizedMime.startsWith("audio/") -> extensionFromMime(normalizedMime)
@@ -124,32 +126,39 @@ object UrlAndMediaValidator {
         )
     }
 
-    /** Quick check used by WebView sniffer to detect direct downloadable video/audio links. */
-    fun isProbableMediaUrl(url: String?, mimeType: String? = null): Boolean {
+    private val staticNonVideoExtensions: Set<String> = setOf(
+        "js", "mjs", "css", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico",
+        "woff", "woff2", "ttf", "otf", "eot", "vtt", "srt", "ass", "xml", "map"
+    )
+
+    private val directSniffVideoExtensions: Set<String> = setOf(
+        "mp4", "mkv", "webm", "m4v", "mov"
+    )
+
+    /** Identifies tiny HLS/DASH media segment chunks so they don't flood the Detected Episodes list. */
+    fun isHlsSegmentUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
-        if (uri.scheme?.lowercase(Locale.US) != "https") return false
-        val host = uri.host?.lowercase(Locale.US) ?: return false
-        if (isPrivateOrLocalHost(host)) return false
-
-        val pathExt = uri.lastPathSegment
-            ?.substringBefore('?')
-            ?.substringAfterLast('.', "")
-            ?.lowercase(Locale.US)
-            .orEmpty()
-
-        if (pathExt in blockedExecutableExtensions) return false
-        if (pathExt in supportedMediaExtensions) return true
-
-        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
-        return cleanMime.startsWith("video/") && !cleanMime.contains("mpegurl")
+        val path = uri.path?.lowercase(Locale.US).orEmpty()
+        val lastSeg = uri.lastPathSegment?.substringBefore('?')?.lowercase(Locale.US).orEmpty()
+        val ext = lastSeg.substringAfterLast('.', "")
+        if (ext == "ts" || ext == "m4s" || ext == "m4f" || ext == "cmfv" || ext == "cmfa") {
+            return true
+        }
+        return Regex("(^|[/._-])(seg|segment|chunk|frag|part)[-_]?\\d+", RegexOption.IGNORE_CASE)
+            .containsMatchIn(lastSeg) && !path.endsWith(".mp4") && !path.endsWith(".m3u8")
     }
 
     /**
-     * Passively detects HTTPS HLS (.m3u8) or DASH (.mpd) adaptive stream manifests for Media3 playback.
-     * Excludes private hosts and DRM license endpoints.
+     * Quick check used by WebView sniffer to detect direct downloadable video links,
+     * including extensionless streams identified by HTML5 <video> request headers
+     * (Sec-Fetch-Dest: video, Range: bytes=..., Accept: video MIME) or video query parameters.
      */
-    fun isProbableAdaptiveStreamUrl(url: String?): Boolean {
+    fun isProbableMediaUrl(
+        url: String?,
+        mimeType: String? = null,
+        requestHeaders: Map<String, String>? = null
+    ): Boolean {
         if (url.isNullOrBlank()) return false
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
         if (uri.scheme?.lowercase(Locale.US) != "https") return false
@@ -157,8 +166,135 @@ object UrlAndMediaValidator {
         if (isPrivateOrLocalHost(host)) return false
 
         val path = uri.path?.lowercase(Locale.US).orEmpty()
+        val lastSegment = uri.lastPathSegment?.substringBefore('?')?.lowercase(Locale.US).orEmpty()
+        val pathExt = lastSegment.substringAfterLast('.', "")
+
+        if (pathExt in blockedExecutableExtensions) return false
+        if (pathExt == "m3u8" || pathExt == "mpd") return false
+        if (isHlsSegmentUrl(url)) return false
+
+        if (pathExt in directSniffVideoExtensions) return true
+
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleanMime.startsWith("video/") && !cleanMime.contains("mpegurl") && cleanMime != "video/mp2t") {
+            return true
+        }
+
+        val lowerUrl = url.lowercase(Locale.US)
+        if (pathExt !in staticNonVideoExtensions) {
+            if (lowerUrl.contains("videoplayback") ||
+                lowerUrl.contains("mime=video/") ||
+                lowerUrl.contains("mime=video%2f") ||
+                Regex("\\.(mp4|mkv|webm|m4v)([?&/]|$)", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)
+            ) {
+                return true
+            }
+        }
+
+        // Inspect Chromium/WebView HTML5 <video> fetch headers (catches extensionless video CDNs!)
+        if (!requestHeaders.isNullOrEmpty() && pathExt !in staticNonVideoExtensions) {
+            val secFetchDest = requestHeaders.entries
+                .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                ?.value?.trim()?.lowercase(Locale.US)
+            if (secFetchDest == "video") {
+                return true
+            }
+
+            val acceptHeader = requestHeaders.entries
+                .firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+                ?.value?.trim()?.lowercase(Locale.US).orEmpty()
+            if (acceptHeader.startsWith("video/")) {
+                return true
+            }
+
+            val rangeHeader = requestHeaders.entries
+                .firstOrNull { it.key.equals("Range", ignoreCase = true) }
+                ?.value?.trim()?.lowercase(Locale.US).orEmpty()
+            if (rangeHeader.startsWith("bytes=") &&
+                !lowerUrl.contains(".m3u8") &&
+                !lowerUrl.contains(".mpd") &&
+                pathExt !in setOf("mp3", "aac", "ogg", "wav", "m4a", "pdf", "zip")
+            ) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    /**
+     * Passively detects HTTPS HLS (.m3u8) or DASH (.mpd) adaptive stream manifests,
+     * including tokenized paths, query-embedded m3u8 links, and mpegurl MIME types.
+     * Excludes private hosts and DRM license endpoints.
+     */
+    fun isProbableAdaptiveStreamUrl(url: String?, mimeType: String? = null): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase(Locale.US) != "https") return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        if (isPrivateOrLocalHost(host)) return false
+
+        val lowerUrl = url.lowercase(Locale.US)
+        val path = uri.path?.lowercase(Locale.US).orEmpty()
         if (path.contains("license") || path.contains("widevine") || path.contains("drm")) return false
-        return path.endsWith(".m3u8") || path.endsWith(".mpd")
+
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleanMime.contains("mpegurl") || cleanMime.contains("dash+xml")) return true
+
+        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return true
+        if (Regex("\\.m3u8([?&/.]|$)", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)) return true
+        if (Regex("\\.mpd([?&/]|$)", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)) return true
+
+        val decodedQuery = runCatching { Uri.decode(uri.query.orEmpty()).lowercase(Locale.US) }.getOrDefault("")
+        if (decodedQuery.contains(".m3u8") || decodedQuery.contains(".mpd")) return true
+
+        // Common disguised HLS playlist names on anime embed CDNs
+        if (Regex("/(hls|m3u8|stream|playlist)/.*(master|index|playlist)\\.txt$", RegexOption.IGNORE_CASE)
+                .containsMatchIn(path)
+        ) {
+            return true
+        }
+
+        return false
+    }
+
+    /**
+     * Checks whether an HTTPS subresource request is a plausible disguised HLS manifest or
+     * extensionless stream worth probing asynchronously via HTTP Range/Content-Type.
+     */
+    fun isCandidateForHeaderProbe(
+        url: String?,
+        requestHeaders: Map<String, String>? = null
+    ): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase(Locale.US) != "https") return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        if (isPrivateOrLocalHost(host)) return false
+        if (isHlsSegmentUrl(url)) return false
+
+        val path = uri.path?.lowercase(Locale.US).orEmpty()
+        val lastSeg = uri.lastPathSegment?.substringBefore('?')?.lowercase(Locale.US).orEmpty()
+        val ext = lastSeg.substringAfterLast('.', "")
+
+        if (ext in blockedExecutableExtensions || ext in staticNonVideoExtensions) return false
+        if (path.contains("license") || path.contains("widevine") || path.contains("drm")) return false
+
+        // Skip document/stylesheet/script/image/font fetches explicitly labeled by Chromium
+        val secFetchDest = requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+            ?.value?.trim()?.lowercase(Locale.US).orEmpty()
+        if (secFetchDest in setOf("script", "style", "image", "font", "document", "iframe", "manifest")) {
+            return false
+        }
+
+        val lowerUrl = url.lowercase(Locale.US)
+        val hasStreamKeyword = Regex(
+            "(master|playlist|m3u8|hls|manifest|videoplayback|get_video|stream|play|vid|mp4|index\\.txt|master\\.txt)",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(lowerUrl)
+
+        return hasStreamKeyword || (ext == "txt" && secFetchDest == "empty")
     }
 
     /**
@@ -320,16 +456,17 @@ object UrlAndMediaValidator {
 
     private fun extensionFromMime(mimeType: String?): String {
         val clean = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US) ?: return "mp4"
-        return when (clean) {
-            "video/mp4" -> "mp4"
-            "video/x-matroska" -> "mkv"
-            "video/webm" -> "webm"
-            "video/x-m4v" -> "m4v"
-            "video/quicktime" -> "mov"
-            "video/mp2t" -> "ts"
-            "audio/mpeg" -> "mp3"
-            "audio/aac" -> "aac"
-            "audio/mp4" -> "m4a"
+        return when {
+            clean == "video/mp4" -> "mp4"
+            clean == "video/x-matroska" -> "mkv"
+            clean == "video/webm" -> "webm"
+            clean == "video/x-m4v" -> "m4v"
+            clean == "video/quicktime" -> "mov"
+            clean == "video/mp2t" -> "ts"
+            clean.contains("mpegurl") -> "m3u8"
+            clean == "audio/mpeg" -> "mp3"
+            clean == "audio/aac" -> "aac"
+            clean == "audio/mp4" -> "m4a"
             else -> "mp4"
         }
     }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
@@ -70,6 +71,7 @@ fun SettingsScreen(
     onToggleAdBlocker: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleFloatingDownloadButton: (Boolean) -> Unit,
     onSelectVideoQualityMode: (VideoQualityMode) -> Unit,
     onSelectPreferredQuality: (VideoQualityOption) -> Unit,
     onClearHistory: () -> Unit,
@@ -155,6 +157,17 @@ fun SettingsScreen(
                             checked = settings.darkThemeEnabled,
                             onCheckedChange = onToggleDarkTheme,
                             testTag = "settings_dark_theme_switch"
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingsSwitchRow(
+                            icon = Icons.Rounded.Download,
+                            title = stringResource(R.string.settings_floating_download_title),
+                            subtitle = stringResource(R.string.settings_floating_download_desc),
+                            checked = settings.floatingDownloadButtonVisible,
+                            onCheckedChange = onToggleFloatingDownloadButton,
+                            testTag = "settings_floating_download_switch"
                         )
                     }
                 }

@@ -63,6 +63,13 @@ class AxionViewModel(
     val shieldStats: StateFlow<ShieldStats> = container.adBlockerEngine.stats
     val liveMetrics: StateFlow<Map<String, LiveTransferMetrics>> = container.downloadManager.liveMetrics
 
+    val allDownloads: StateFlow<List<DownloadEntity>> = container.downloadManager.allDownloads
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     val activeDownloads: StateFlow<List<DownloadEntity>> = container.downloadManager.activeAndQueuedDownloads
         .stateIn(
             scope = viewModelScope,
@@ -293,6 +300,12 @@ class AxionViewModel(
     fun setPreferredVideoQuality(option: VideoQualityOption) {
         viewModelScope.launch {
             container.preferencesRepository.setPreferredVideoQuality(option)
+        }
+    }
+
+    fun setFloatingDownloadButtonVisible(visible: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setFloatingDownloadButtonVisible(visible)
         }
     }
 

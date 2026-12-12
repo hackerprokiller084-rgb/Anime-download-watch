@@ -33,13 +33,14 @@ class AxionWebViewClient(
 ) : WebViewClient() {
 
     private var currentMainUrl: String? = null
+    private val streamSniffer = StreamMediaSniffer()
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         val req = request ?: return false
         val targetUrl = req.url?.toString() ?: return true
 
         // Allow main-frame direct downloadable media links to trigger download sheet instead of navigating away
-        if (req.isForMainFrame && UrlAndMediaValidator.isProbableMediaUrl(targetUrl)) {
+        if (req.isForMainFrame && UrlAndMediaValidator.isProbableMediaUrl(targetUrl, requestHeaders = req.requestHeaders)) {
             val meta = UrlAndMediaValidator.parseMediaMetadata(
                 url = targetUrl,
                 pageTitle = currentPageTitleProvider()
@@ -51,7 +52,7 @@ class AxionWebViewClient(
                     episodeName = meta.episodeName,
                     format = meta.format,
                     mimeType = meta.mimeType,
-                    refererUrl = currentMainUrl,
+                    refererUrl = extractSafeReferer(req) ?: currentMainUrl,
                     userAgent = userAgentProvider()
                 )
             )
@@ -93,6 +94,7 @@ class AxionWebViewClient(
     ): WebResourceResponse? {
         val req = request ?: return null
         val url = req.url?.toString() ?: return null
+        val headers = req.requestHeaders
 
         // Block third-party ad/tracker subresources when enabled
         if (!req.isForMainFrame && adBlocker.shouldBlockSubresource(url, isAdBlockEnabled())) {
@@ -103,54 +105,114 @@ class AxionWebViewClient(
             )
         }
 
-        // Passively detect legitimate HLS (.m3u8) / DASH (.mpd) streams for Media3 quality-locked playback
-        if (!req.isForMainFrame &&
-            !adBlocker.isBlockedDomain(req.url?.host) &&
-            UrlAndMediaValidator.isProbableAdaptiveStreamUrl(url)
-        ) {
-            onStreamDetected(
-                DetectedStreamItem(
-                    url = url,
-                    title = currentPageTitleProvider()?.takeIf { it.isNotBlank() } ?: "Anime Stream",
-                    protocol = StreamProtocol.detectFromUrl(url),
-                    refererUrl = currentMainUrl,
-                    userAgent = userAgentProvider()
-                )
-            )
-        }
+        if (!req.isForMainFrame && !adBlocker.isBlockedDomain(req.url?.host)) {
+            val effectiveReferer = extractSafeReferer(req) ?: currentMainUrl
+            val ua = userAgentProvider()
 
-        // Passively detect legitimate direct downloadable video files (MP4/MKV/WEBM/M4V)
-        if (!req.isForMainFrame &&
-            !adBlocker.isBlockedDomain(req.url?.host) &&
-            UrlAndMediaValidator.isProbableMediaUrl(url)
-        ) {
-            val meta = UrlAndMediaValidator.parseMediaMetadata(
-                url = url,
-                pageTitle = currentPageTitleProvider()
-            )
-            onMediaLinkDetected(
-                DetectedMediaItem(
-                    url = url,
-                    animeTitle = meta.animeTitle,
-                    episodeName = meta.episodeName,
-                    format = meta.format,
-                    mimeType = meta.mimeType,
-                    refererUrl = currentMainUrl,
-                    userAgent = userAgentProvider()
+            // 1. Passively detect legitimate HLS (.m3u8 / master.txt) and DASH (.mpd) streams
+            if (UrlAndMediaValidator.isProbableAdaptiveStreamUrl(url)) {
+                val streamTitle = currentPageTitleProvider()?.takeIf { it.isNotBlank() } ?: "Anime Stream"
+                val protocol = if (url.contains(".mpd", ignoreCase = true)) StreamProtocol.DASH else StreamProtocol.HLS
+                onStreamDetected(
+                    DetectedStreamItem(
+                        url = url,
+                        title = streamTitle,
+                        protocol = protocol,
+                        refererUrl = effectiveReferer,
+                        userAgent = ua
+                    )
                 )
-            )
-            onStreamDetected(
-                DetectedStreamItem(
+                if (protocol == StreamProtocol.HLS) {
+                    val meta = UrlAndMediaValidator.parseMediaMetadata(
+                        url = url,
+                        pageTitle = currentPageTitleProvider(),
+                        mimeType = "application/vnd.apple.mpegurl"
+                    )
+                    onMediaLinkDetected(
+                        DetectedMediaItem(
+                            url = url,
+                            animeTitle = meta.animeTitle,
+                            episodeName = meta.episodeName,
+                            format = "HLS",
+                            mimeType = "application/vnd.apple.mpegurl",
+                            refererUrl = effectiveReferer,
+                            userAgent = ua
+                        )
+                    )
+                }
+            } else if (UrlAndMediaValidator.isProbableMediaUrl(url, requestHeaders = headers)) {
+                // 2. Passively detect direct downloadable video files (including extensionless <video> Range/Sec-Fetch-Dest requests)
+                val meta = UrlAndMediaValidator.parseMediaMetadata(
                     url = url,
-                    title = "${meta.animeTitle} · ${meta.episodeName}",
-                    protocol = StreamProtocol.PROGRESSIVE,
-                    refererUrl = currentMainUrl,
-                    userAgent = userAgentProvider()
+                    pageTitle = currentPageTitleProvider()
                 )
-            )
+                onMediaLinkDetected(
+                    DetectedMediaItem(
+                        url = url,
+                        animeTitle = meta.animeTitle,
+                        episodeName = meta.episodeName,
+                        format = meta.format,
+                        mimeType = meta.mimeType,
+                        refererUrl = effectiveReferer,
+                        userAgent = ua
+                    )
+                )
+                onStreamDetected(
+                    DetectedStreamItem(
+                        url = url,
+                        title = "${meta.animeTitle} · ${meta.episodeName}",
+                        protocol = StreamProtocol.PROGRESSIVE,
+                        refererUrl = effectiveReferer,
+                        userAgent = ua
+                    )
+                )
+            } else if (UrlAndMediaValidator.isCandidateForHeaderProbe(url, headers)) {
+                // 3. Non-blocking probe for disguised HLS manifests or extensionless stream endpoints
+                streamSniffer.probeAsync(
+                    url = url,
+                    refererUrl = effectiveReferer,
+                    userAgent = ua
+                ) { probed ->
+                    val pageTitle = currentPageTitleProvider()
+                    val meta = UrlAndMediaValidator.parseMediaMetadata(
+                        url = probed.url,
+                        pageTitle = pageTitle,
+                        mimeType = probed.mimeType
+                    )
+                    onMediaLinkDetected(
+                        DetectedMediaItem(
+                            url = probed.url,
+                            animeTitle = meta.animeTitle,
+                            episodeName = meta.episodeName,
+                            format = probed.formatLabel,
+                            mimeType = probed.mimeType,
+                            refererUrl = effectiveReferer,
+                            userAgent = ua,
+                            estimatedSizeBytes = probed.estimatedSizeBytes
+                        )
+                    )
+                    onStreamDetected(
+                        DetectedStreamItem(
+                            url = probed.url,
+                            title = "${meta.animeTitle} · ${meta.episodeName}",
+                            protocol = if (probed.isHls) StreamProtocol.HLS else StreamProtocol.PROGRESSIVE,
+                            refererUrl = effectiveReferer,
+                            userAgent = ua
+                        )
+                    )
+                }
+            }
         }
 
         return super.shouldInterceptRequest(view, request)
+    }
+
+    private fun extractSafeReferer(request: WebResourceRequest): String? {
+        val raw = request.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+            ?.value
+            ?.trim()
+        return raw?.takeIf { it.startsWith("https://") }
     }
 
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

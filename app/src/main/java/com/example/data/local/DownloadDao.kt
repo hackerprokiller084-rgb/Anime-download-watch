@@ -63,6 +63,8 @@ interface DownloadDao {
             savedUri = :savedUri,
             savedDisplayPath = :savedDisplayPath,
             fileName = :fileName,
+            format = :format,
+            mimeType = :mimeType,
             errorMessage = NULL,
             updatedAt = :completedAt,
             completedAt = :completedAt
@@ -75,6 +77,8 @@ interface DownloadDao {
         savedUri: String,
         savedDisplayPath: String,
         fileName: String,
+        format: String,
+        mimeType: String,
         completedAt: Long = System.currentTimeMillis()
     )
 
